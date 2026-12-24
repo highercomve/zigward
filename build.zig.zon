@@ -1,6 +1,6 @@
 .{
     .name = .zigward,
-    .version = "0.1.1",
+    .version = "0.1.2",
     .fingerprint = 0x39b622d32d0a6020,
     .minimum_zig_version = "0.16.0",
     .dependencies = .{
