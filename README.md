@@ -46,7 +46,7 @@ windows.get(h); // null, for good
 
 `Ward(.{ ... })` takes `canary`, `poison`, `verify_poison`, `guard_pages`,
 `sample_every`, `reuse_window`, `retain_slabs` and `on_problem`; see
-`Config` in `src/ward.zig`. A problem panics unless `on_problem` is set. A
+`Config` in `src/config.zig`. A problem panics unless `on_problem` is set. A
 crash handler can ask `sampleAt(address)` who allocated and freed the memory.
 
 Each distinct configuration is one allocator with global state.
