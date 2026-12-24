@@ -53,8 +53,8 @@ const Heap = slab.Heap;
 const Segment = slab.Segment;
 const Slab = slab.Slab;
 const slab_len = slab.slab_len;
-const segment_len = slab.segment_len;
 const max_medium = slab.max_medium;
+const bitOf = slab.bitOf;
 
 pub const Config = public.Config;
 pub const Problem = public.Problem;
@@ -106,7 +106,7 @@ pub fn Ward(comptime config: Config) type {
                 const bit = @ctz(s.avail);
                 const w = s.word;
                 s.avail &= s.avail - 1;
-                s.storeLive(w, s.live[w] | @as(u64, 1) << @intCast(bit));
+                s.storeLive(w, s.live[w] | bitOf(bit));
                 s.used += 1;
                 const slot: usize = @as(usize, w) * 64 + bit;
                 const p: [*]u8 = @ptrFromInt(s.base + slot * s.slot);
@@ -139,13 +139,13 @@ pub fn Ward(comptime config: Config) type {
             }
             const index = s.slotIndex(@intFromPtr(memory.ptr));
             const w = index / 64;
-            const mask = @as(u64, 1) << @intCast(index % 64);
+            const mask = bitOf(index);
             const h = heaps.takeHeap() orelse return;
             defer heaps.dropHeap(h);
             if (s.owner == h) {
                 @branchHint(.likely);
                 // Another thread may have freed it first.
-                if (s.live[w] & mask == 0 or s.remote[w].load(.monotonic) & mask != 0) {
+                if (s.isFreed(w, mask)) {
                     @branchHint(.cold);
                     return checks.report(.double_free, @intFromPtr(memory.ptr), memory.len, ra);
                 }
@@ -159,7 +159,7 @@ pub fn Ward(comptime config: Config) type {
                 }
                 return;
             }
-            const gone = @atomicLoad(u64, &s.live[w], .monotonic) & mask == 0 or s.remote[w].load(.monotonic) & mask != 0;
+            const gone = s.isFreed(w, mask);
             // The fill comes first: past `fetchOr` the slot is the owner's.
             if (!gone) checks.fillPoison(memory.ptr, s.slot);
             if (gone or s.remote[w].fetchOr(mask, .seq_cst) & mask != 0) {
@@ -202,7 +202,7 @@ pub fn Ward(comptime config: Config) type {
         /// it can't be what this allocator returned.
         inline fn check(memory: []u8, alignment: Alignment, ra: usize, comptime use: enum { free, resize }) ?*Slab {
             const address = @intFromPtr(memory.ptr);
-            const segment: *Segment = @ptrFromInt(address & ~@as(usize, segment_len - 1));
+            const segment: *Segment = .of(address);
             if (!segments.inSegment(address)) {
                 @branchHint(.cold);
                 switch (use) {
@@ -213,7 +213,7 @@ pub fn Ward(comptime config: Config) type {
                 checks.report(.invalid_pointer, address, memory.len, ra);
                 return null;
             }
-            const s = &segment.slabs[(address & (segment_len - 1)) / slab_len];
+            const s = &segment.slabs[Segment.slabNumber(address)];
             const live = s.kind == .small or s.kind == .medium;
             const index = if (live) s.slotIndex(address) else 0;
             if (!live or index * s.slot != address - s.base or index >= s.capacity) {
@@ -229,9 +229,7 @@ pub fn Ward(comptime config: Config) type {
             }
             if (config.canary and !checks.canaryIntact(memory, alignment)) {
                 @branchHint(.cold);
-                const mask = @as(u64, 1) << @intCast(index % 64);
-                const gone = @atomicLoad(u64, &s.live[index / 64], .monotonic) & mask == 0 or
-                    s.remote[index / 64].load(.monotonic) & mask != 0;
+                const gone = s.isFreed(index / 64, bitOf(index));
                 checks.report(if (gone) .double_free else .overflow, address, memory.len, ra);
                 return null;
             }

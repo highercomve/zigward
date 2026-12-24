@@ -33,13 +33,9 @@ pub fn Huge(comptime config: Config) type {
         /// Mapping: header page, guard page, data (its end against the last
         /// guard, as far as the alignment allows), guard page.
         pub noinline fn alloc(len: usize, alignment: Alignment) ?[*]u8 {
-            if (@atomicLoad(usize, &checks.secret, .acquire) == 0) {
-                segments.lock();
-                checks.initSecret();
-                segments.unlock();
-            }
+            segments.ensureSecret();
             const page = std.heap.pageSize();
-            const guard = if (config.guard_pages) page else 0;
+            const guard = guardLen();
             const a = alignment.toByteUnits();
             const data = std.mem.alignForward(usize, len + checks.canary_room, page);
             const front = @max(page + guard, a);
@@ -57,14 +53,25 @@ pub fn Huge(comptime config: Config) type {
                 .len = len,
                 .alignment = @intFromEnum(alignment),
             };
-            if (guard != 0) {
-                _ = os.protect(@alignCast(base[front - guard ..][0..guard]), .none);
-                _ = os.protect(@alignCast(base[map_len - guard ..][0..guard]), .none);
-            }
+            _ = setGuards(base[0..map_len], front, .none);
             checks.setCanary(p, len, alignment);
             _ = live.fetchAdd(1, .monotonic);
             _ = bytes.fetchAdd(len, .monotonic);
             return p;
+        }
+
+        inline fn guardLen() usize {
+            return if (config.guard_pages) std.heap.pageSize() else 0;
+        }
+
+        /// Opens or closes both guards of a mapping whose data starts at
+        /// `front`. False if the system refuses either.
+        fn setGuards(mapping: []u8, front: usize, access: os.Access) bool {
+            const guard = guardLen();
+            if (guard == 0) return true;
+            const first = os.protect(@alignCast(mapping[front - guard ..][0..guard]), access);
+            const last = os.protect(@alignCast(mapping[mapping.len - guard ..]), access);
+            return first and last;
         }
 
         /// The header is the page before the front guard.
@@ -75,7 +82,7 @@ pub fn Huge(comptime config: Config) type {
 
         fn check(memory: []u8, alignment: Alignment, ra: usize) ?*Header {
             const page = std.heap.pageSize();
-            const guard = if (config.guard_pages) page else 0;
+            const guard = guardLen();
             const address = @intFromPtr(memory.ptr);
             if (segments.inSegment(address)) {
                 checks.report(.wrong_size, address, memory.len, ra);
@@ -107,7 +114,7 @@ pub fn Huge(comptime config: Config) type {
         pub fn resize(memory: []u8, alignment: Alignment, new_len: usize, new_need: usize, ra: usize) bool {
             const header = check(memory, alignment, ra) orelse return false;
             if (new_need <= max_medium) return false;
-            const guard = if (config.guard_pages) std.heap.pageSize() else 0;
+            const guard = guardLen();
             const room = header.map_len - guard - header.offset - checks.canary_room;
             if (new_len > room or new_len < room / 2) return false;
             _ = bytes.fetchAdd(new_len -% memory.len, .monotonic);
@@ -124,28 +131,21 @@ pub fn Huge(comptime config: Config) type {
             const page = std.heap.pageSize();
             if (alignment.toByteUnits() > page) return null;
             const header = check(memory, alignment, ra) orelse return null;
-            const guard = if (config.guard_pages) page else 0;
+            const guard = guardLen();
             const old_len = header.map_len;
             const offset = header.offset;
             const map_len = std.mem.alignForward(usize, offset + new_len + checks.canary_room, page) + guard;
             const base = memory.ptr - offset;
             // `mremap` moves one mapping, so the guards must be ordinary
             // pages again for a moment.
-            if (guard != 0) {
-                const back = os.protect(@alignCast(base[page..][0..guard]), .read_write) and
-                    os.protect(@alignCast(base[old_len - guard ..][0..guard]), .read_write);
-                if (!back) {
-                    _ = os.protect(@alignCast(base[page..][0..guard]), .none);
-                    return null;
-                }
+            if (!setGuards(base[0..old_len], page + guard, .read_write)) {
+                _ = setGuards(base[0..old_len], page + guard, .none);
+                return null;
             }
             const moved: ?[*]u8 = if (std.posix.mremap(@alignCast(base), old_len, map_len, .{ .MAYMOVE = true }, null)) |m| m.ptr else |_| null;
             const now = moved orelse base;
             const now_len = if (moved != null) map_len else old_len;
-            if (guard != 0) {
-                _ = os.protect(@alignCast(now[page..][0..guard]), .none);
-                _ = os.protect(@alignCast(now[now_len - guard ..][0..guard]), .none);
-            }
+            _ = setGuards(now[0..now_len], page + guard, .none);
             if (moved == null) return null;
             const new_header: *Header = @ptrCast(@alignCast(now));
             new_header.magic = checks.secret ^ @intFromPtr(new_header);

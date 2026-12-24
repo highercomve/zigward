@@ -10,6 +10,7 @@ const Config = @import("config.zig").Config;
 const Alignment = std.mem.Alignment;
 const Segment = slab.Segment;
 const Slab = slab.Slab;
+const bitOf = slab.bitOf;
 const assert = std.debug.assert;
 const slab_len = slab.slab_len;
 const segment_len = slab.segment_len;
@@ -60,17 +61,20 @@ pub fn Segments(comptime config: Config) type {
             lock_state.unlock();
         }
 
-        fn bitOf(n: usize) u64 {
-            return @as(u64, 1) << @intCast(n % 64);
+        /// For callers that don't hold the lock.
+        pub fn ensureSecret() void {
+            if (@atomicLoad(usize, &checks.secret, .acquire) != 0) return;
+            lock();
+            defer unlock();
+            checks.initSecret();
         }
 
         fn runMask(first: usize, n: usize) u16 {
             return @intCast(((@as(u32, 1) << @intCast(n)) - 1) << @intCast(first));
         }
 
-        /// Takes `n` neighbouring slabs, and tells whether they hold old
-        /// contents. Needs the lock.
-        pub fn takeSlabs(n: usize) ?struct { *Slab, bool } {
+        /// Takes `n` neighbouring slabs. Needs the lock.
+        pub fn takeSlabs(n: usize) ?*Slab {
             var segment = open;
             const found: *Segment, const first: usize = while (segment) |g| : (segment = g.next) {
                 // Bit i of `runs` stays set if slabs i..i+n are all free.
@@ -81,12 +85,11 @@ pub fn Segments(comptime config: Config) type {
             const mask = runMask(first, n);
             assert(found.free & mask == mask);
             found.free &= ~mask;
-            const dirty = found.dirty & mask != 0;
             @atomicStore(usize, &free_dirty, free_dirty - @popCount(found.dirty & mask), .monotonic);
-            @atomicStore(usize, &used_slabs, used_slabs + n, .monotonic);
+            used_slabs += n;
             free_slabs -= n;
             if (found.free == 0) closeSegment(found);
-            return .{ &found.slabs[first], dirty };
+            return &found.slabs[first];
         }
 
         /// Gives back a run of slabs nothing points to any more. Takes the
@@ -97,15 +100,15 @@ pub fn Segments(comptime config: Config) type {
             if (!keep) os.discard(@alignCast(@as([*]u8, @ptrFromInt(first.base))[0 .. n * slab_len]));
             lock();
             defer unlock();
-            const g: *Segment = @ptrFromInt(first.base & ~@as(usize, segment_len - 1));
-            const at = (first.base & (segment_len - 1)) / slab_len;
+            const g = Segment.of(first.base);
+            const at = Segment.slabNumber(first.base);
             for (g.slabs[at..][0..n]) |*s| s.kind = .free;
             const mask = runMask(at, n);
             if (keep) {
                 g.dirty |= mask;
                 @atomicStore(usize, &free_dirty, free_dirty + n, .monotonic);
             } else g.dirty &= ~mask;
-            @atomicStore(usize, &used_slabs, used_slabs - n, .monotonic);
+            used_slabs -= n;
             if (g.free == 0) openSegment(g);
             g.free |= mask;
             free_slabs += n;
@@ -171,7 +174,7 @@ pub fn Segments(comptime config: Config) type {
             lock();
             defer unlock();
             checks.initSecret();
-            const s, _ = takeSlabs(n) orelse return null;
+            const s = takeSlabs(n) orelse return null;
             for (@as([*]Slab, @ptrCast(s))[1..n]) |*inner| inner.kind = .interior;
             _ = medium_slabs.fetchAdd(n, .monotonic);
             s.kind = .medium;

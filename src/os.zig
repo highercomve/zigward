@@ -51,14 +51,9 @@ pub fn protect(memory: []align(page_min) u8, access: Access) bool {
         const prot: u32 = if (access == .none) 0x01 else 0x04;
         return kernel32.VirtualProtect(memory.ptr, memory.len, prot, &old) != 0;
     }
-    if (builtin.os.tag == .linux) {
-        const prot: posix.PROT = if (access == .none) .{} else .{ .READ = true, .WRITE = true };
-        return posix.errno(std.os.linux.mprotect(memory.ptr, memory.len, prot)) == .SUCCESS;
-    }
-    if (builtin.link_libc) {
-        const prot: posix.PROT = if (access == .none) .{} else .{ .READ = true, .WRITE = true };
-        return std.c.mprotect(memory.ptr, memory.len, prot) == 0;
-    }
+    const prot: posix.PROT = if (access == .none) .{} else .{ .READ = true, .WRITE = true };
+    if (builtin.os.tag == .linux) return posix.errno(std.os.linux.mprotect(memory.ptr, memory.len, prot)) == .SUCCESS;
+    if (builtin.link_libc) return std.c.mprotect(memory.ptr, memory.len, prot) == 0;
     return false;
 }
 

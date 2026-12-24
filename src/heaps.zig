@@ -56,9 +56,7 @@ pub fn Heaps(comptime config: Config) type {
             var n = @atomicLoad(u32, &shared_count, .monotonic);
             if (n == 0) {
                 @branchHint(.unlikely);
-                segments.lock();
-                checks.initSecret();
-                segments.unlock();
+                segments.ensureSecret();
                 n = @intCast(@min(std.Thread.getCpuCount() catch 16, max_heaps));
                 @atomicStore(u32, &shared_count, n, .monotonic);
             }
@@ -238,7 +236,7 @@ pub fn Heaps(comptime config: Config) type {
         }
 
         fn newSlab(h: *Heap, class: usize) ?*Slab {
-            const s, _ = blk: {
+            const s = blk: {
                 segments.lock();
                 defer segments.unlock();
                 break :blk segments.takeSlabs(1) orelse return null;

@@ -14,6 +14,11 @@ pub const max_medium = (slabs_per_segment - 1) * slab_len;
 /// Slots a pass covers at least, however big they are.
 const min_window = 2;
 
+/// The bit of slot (or segment) `n` in a word of 64.
+pub inline fn bitOf(n: usize) u64 {
+    return @as(u64, 1) << @intCast(n % 64);
+}
+
 const Kind = enum(u8) { free, small, medium, interior };
 
 pub const Slab = struct {
@@ -107,6 +112,12 @@ pub const Slab = struct {
         return ((address - s.base) *% @as(usize, s.reciprocal)) >> 32;
     }
 
+    /// Whether a slot was freed, by its owner or by another thread. Not proof
+    /// against a free happening right now; that takes the bit's own update.
+    pub inline fn isFreed(s: *const Slab, w: usize, bit: u64) bool {
+        return @atomicLoad(u64, &s.live[w], .monotonic) & bit == 0 or s.remote[w].load(.monotonic) & bit != 0;
+    }
+
     /// Atomic only so other threads may read their own slot's bit.
     pub inline fn storeLive(s: *Slab, w: usize, value: u64) void {
         @atomicStore(u64, &s.live[w], value, .monotonic);
@@ -196,6 +207,16 @@ pub const Segment = struct {
     all_prev: ?*Segment,
     all_next: ?*Segment,
     slabs: [slabs_per_segment]Slab,
+
+    /// The segment that holds `address`, if `address` is in one.
+    pub inline fn of(address: usize) *Segment {
+        return @ptrFromInt(address & ~@as(usize, segment_len - 1));
+    }
+
+    /// Which slab of its segment `address` is in.
+    pub inline fn slabNumber(address: usize) usize {
+        return (address & (segment_len - 1)) / slab_len;
+    }
 
     comptime {
         assert(@sizeOf(Segment) <= slab_len);
