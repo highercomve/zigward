@@ -9,6 +9,11 @@
             .hash = "ziglaws-0.1.0-FJQm4CFeAQBL7-OUqhmWAnPi08yXl7XQcHx-1CGaSDyi",
             .lazy = true,
         },
+        .zigatlas = .{
+            .url = "git+https://github.com/highercomve/zigatlas?ref=v0.1.0#cdc7a116886946fb399bb3937497eb7519d5927f",
+            .hash = "zigatlas-0.1.0-zbV5qzaiAgCJtloEGjUzhQbkQPCetuwYa1Cc-MvrgGlH",
+            .lazy = true,
+        },
     },
     .paths = .{ "build.zig", "build.zig.zon", "src", "bench", "README.md", "LICENSE", "LAWS.md" },
 }

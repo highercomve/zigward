@@ -47,13 +47,26 @@ pub fn build(b: *std.Build) void {
     const bench_step = b.step("bench", "Build zig-out/bin/bench (Linux, needs mimalloc); bench/run.py drives it");
     bench_step.dependOn(&b.addInstallArtifact(bench, .{}).step);
 
-    // Only for work on zigward itself, so its users never fetch ziglaws.
+    // Only for work on zigward itself, so its users never fetch these two.
     if (b.pkg_hash.len == 0) if (b.lazyImport(@This(), "ziglaws")) |gate| {
         _ = gate.addLawsStep(b, .{
             .suites = &.{.{ .name = "ward", .root = "src/tests.zig" }},
             .timeout_ms = 15_000,
             // Heaps per thread, as in an app, need libc.
             .zig_args = &.{ "-lc", "-fllvm", "-flld" },
+        });
+    };
+    // Last: it reads the import names from the modules defined above.
+    if (b.pkg_hash.len == 0) if (b.lazyImport(@This(), "zigatlas")) |atlas| {
+        _ = atlas.addAtlasStep(b, .{
+            .name = "zigward",
+            // Top to bottom: a file may import its own layer and those below.
+            .layers = &.{
+                .{ .name = "api", .paths = &.{"src/root.zig"} },
+                .{ .name = "allocator", .paths = &.{"src/ward.zig"} },
+                .{ .name = "parts", .paths = &.{ "src/sample.zig", "src/pool.zig" } },
+                .{ .name = "base", .paths = &.{ "src/os.zig", "src/classes.zig" } },
+            },
         });
     };
 }
