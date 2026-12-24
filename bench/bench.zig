@@ -38,6 +38,9 @@ fn pick(name: []const u8) Allocator {
         .{ "mimalloc", mi.allocator },
         .{ "debug", debug.allocator() },
         .{ "ward", ward.Ward(.{}).allocator },
+        .{ "ward-w8", ward.Ward(.{ .reuse_window = 8 * 1024 }).allocator },
+        .{ "ward-w16", ward.Ward(.{ .reuse_window = 16 * 1024 }).allocator },
+        .{ "ward-w16r64", ward.Ward(.{ .reuse_window = 16 * 1024, .retain_slabs = 64 }).allocator },
         .{ "ward-canary", ward.Ward(.{ .poison = 0, .sample_every = 0 }).allocator },
         .{ "ward-nosample", ward.Ward(.{ .sample_every = 0 }).allocator },
         .{ "ward-bare", ward.Ward(.{ .poison = 0, .canary = false, .guard_pages = false, .sample_every = 0 }).allocator },
@@ -173,6 +176,37 @@ fn consume(gpa: Allocator, ring: *Ring, ops: usize) void {
     }
 }
 
+/// Many threads that each do a little of everything and keep little: the
+/// worker pool of a desktop app. What counts is the memory it settles at.
+fn pool(gpa: Allocator, threads: usize) void {
+    const Worker = struct {
+        fn work(g: Allocator, seed: u64, stay: *std.atomic.Value(u32)) void {
+            var prng: std.Random.DefaultPrng = .init(seed);
+            var kept: [64][]u8 = @splat(&.{});
+            for (0..20_000) |i| {
+                const it = &kept[i % 64];
+                if (it.len != 0) g.free(it.*);
+                it.* = g.alloc(u8, someSize(prng.next())) catch unreachable;
+                @memset(it.*, 1);
+            }
+            json(g, 20);
+            for (kept) |m| if (m.len != 0) g.free(m);
+            _ = stay.fetchSub(1, .release);
+            while (stay.load(.acquire) != 1000) std.Thread.yield() catch {};
+        }
+    };
+    var stay: std.atomic.Value(u32) = .init(@intCast(threads));
+    var list: [64]std.Thread = undefined;
+    for (list[0..threads], 0..) |*t, i| t.* = std.Thread.spawn(.{}, Worker.work, .{ gpa, i + 1, &stay }) catch unreachable;
+    while (stay.load(.acquire) != 0) std.Thread.yield() catch {};
+    const kb = rss();
+    stay.store(1000, .release);
+    for (list[0..threads]) |t| t.join();
+    var out: [64]u8 = undefined;
+    const line = std.fmt.bufPrint(&out, "RSS {d} KB with {d} threads idle\n", .{ kb, threads }) catch unreachable;
+    _ = std.os.linux.write(1, line.ptr, line.len);
+}
+
 fn run(gpa: Allocator, work: []const u8, threads: usize, ops: usize) void {
     if (std.mem.eql(u8, work, "remote")) {
         const rings = std.heap.page_allocator.alloc(Ring, threads) catch unreachable;
@@ -234,6 +268,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var hidden = gpa;
     std.mem.doNotOptimizeAway(&hidden);
 
+    if (std.mem.eql(u8, work, "pool")) return pool(hidden, threads);
     // A fixed count, for hardware counters: `perf stat bench ... <ops>`.
     if (args.next()) |n| return run(hidden, work, threads, try std.fmt.parseInt(usize, n, 10));
 

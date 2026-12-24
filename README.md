@@ -17,7 +17,7 @@ const gpa = zigward.Ward(.{}).allocator;
 
 | Mistake | Found |
 |---|---|
-| Double free | Always, until the slot is handed out again. That takes a pass over at least 16 KiB of its size class |
+| Double free | Always, until the slot is handed out again. That takes a pass over at least 4 KiB of its size class, or two slots |
 | Free of a pointer it never returned, or into the middle of an allocation | Always (an allocation above 960 KiB: a report or a fault) |
 | Wrong length or alignment on free or resize | Always, up to the odds of guessing 64 secret bits |
 | Write just past the end | On free or resize, if it changes one of the 8 bytes after the allocation. Above 960 KiB a guard page also stops it at once |
@@ -70,6 +70,10 @@ without fill and sampling.
 | Mixed sizes, 4 threads | 118 | 13.7 | 14.7 | | 44.3 |
 | JSON, 4 threads, µs | 157 | 94 | 88 | | 93 |
 | Freed by another thread | 34 | 18 | 20 | | 26 |
+
+The zigward figures are v0.1.0's. v0.1.1 keeps less freed memory: mixed sizes
+are up to 40% slower, the rest is unchanged. A process with 17 threads that each
+did a little of everything then idles at 26 MB (glibc 28, mimalloc 28, smp 16).
 
 glibc and mimalloc are faster at plain small allocations and with several
 threads. In ReleaseSafe the allocator's own safety checks are compiled in too

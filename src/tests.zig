@@ -363,8 +363,8 @@ test "remote-frees-arrive: slabs that empty while they are drained" {
 test "no-shared-memory: slots are reused late, but within the window" {
     const Own = ward.Ward(.{ .on_problem = record, .sample_every = 0, .reuse_window = 16 * 1024, .retain_slabs = 71 });
     const b = Own.allocator;
-    // 48-byte slots: the window is six words of 64. The first word is kept
-    // busy, so every pass has to skip it.
+    // 48-byte slots, 341 to the window. The first word is kept busy, so every
+    // pass has to skip it.
     var held: [64][*]u8 = undefined;
     for (&held) |*p| p.* = b.rawAlloc(40, .@"8", 0).?;
     var seen_at: std.AutoHashMapUnmanaged(usize, usize) = .empty;
@@ -372,20 +372,21 @@ test "no-shared-memory: slots are reused late, but within the window" {
     for (0..5000) |i| {
         const p = b.rawAlloc(40, .@"8", 0).?;
         for (held) |h| try testing.expect(h != p);
-        if (try seen_at.fetchPut(testing.allocator, @intFromPtr(p), i)) |old| try testing.expectEqual(5 * 64, i - old.value);
+        if (try seen_at.fetchPut(testing.allocator, @intFromPtr(p), i)) |old| try testing.expectEqual(341 - 64, i - old.value);
         b.rawFree(p[0..40], .@"8", 0);
     }
-    try testing.expectEqual(5 * 64, seen_at.count());
-    // With more than half of the window in use, passes cover the whole slab.
+    try testing.expectEqual(341 - 64, seen_at.count());
+    // With more than half of the window in use, a pass covers twice that.
     var more: [160][*]u8 = undefined;
     for (&more) |*p| p.* = b.rawAlloc(40, .@"8", 0).?;
+    for (0..1000) |_| b.rawFree(b.rawAlloc(40, .@"8", 0).?[0..40], .@"8", 0);
     seen_at.clearRetainingCapacity();
     for (0..5000) |_| {
         const p = b.rawAlloc(40, .@"8", 0).?;
         try seen_at.put(testing.allocator, @intFromPtr(p), 0);
         b.rawFree(p[0..40], .@"8", 0);
     }
-    try testing.expectEqual(64 * 1024 / 48 - 64 - 160, seen_at.count());
+    try testing.expectEqual(64 + 160, seen_at.count());
     for (held) |p| b.rawFree(p[0..40], .@"8", 0);
     for (more) |p| b.rawFree(p[0..40], .@"8", 0);
     try expectClean();

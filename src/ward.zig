@@ -18,8 +18,8 @@
 //! A slab is handed out front to back, and freed slots become available again
 //! only when the next pass over it starts. That delays reuse at no cost, so a
 //! second free of the same pointer almost always finds its slot still free.
-//! While few of its slots are in use, a pass covers only the first
-//! `Config.reuse_window` bytes, which keeps the memory in the CPU's cache.
+//! A pass covers twice what is in use, and `Config.reuse_window` bytes at
+//! least, so a slab with little in it takes little memory.
 //!
 //! ## Threads
 //!
@@ -92,13 +92,14 @@ pub const Config = struct {
     /// faults on any use after free or past the end (0: none). Costs nothing
     /// on the fast path and about 1.5 pages of address space each.
     sample_every: u32 = 8192,
-    /// Bytes of a slab to go through before reusing freed slots, while that
-    /// part of it is at most half full. Longer finds more stale pointers,
-    /// shorter stays in the CPU's first cache.
-    reuse_window: usize = 16 * 1024,
-    /// Free slabs to keep before giving their pages back to the system, or
-    /// a quarter of those in use if that is more.
-    retain_slabs: usize = 64,
+    /// Bytes of a slab to go through at least before reusing freed slots.
+    /// Longer finds more stale pointers;
+    /// shorter uses less memory, which adds up as every thread has a slab for
+    /// every size it uses.
+    reuse_window: usize = 4 * 1024,
+    /// Free slabs to keep before giving their pages back to the system, or a
+    /// quarter of what medium allocations use if that is more.
+    retain_slabs: usize = 16,
     /// Called on a detected problem. If it returns, the allocator leaves the
     /// memory alone (it leaks) and carries on. It must not use this allocator.
     /// Null panics.
@@ -118,6 +119,8 @@ pub const Stats = struct {
 
 const poison_byte = 0xDF;
 const canary_len = 8;
+/// Slots a pass covers at least, however big they are.
+const min_window = 2;
 
 const Kind = enum(u8) { free, small, medium, interior };
 
@@ -126,18 +129,18 @@ const Slab = struct {
     class: u8 = 0,
     /// In its heap's queue of slabs with room (the current one is not).
     queued: bool = false,
-    /// The slots of `word` were used before, so they hold the poison.
-    reused: bool = false,
-    /// Words handed out at least once since the slab was set up.
-    touched: u8 = 0,
-    /// Words in a short pass.
-    window: u8 = 0,
     /// `harvest` found a slot freed by two threads at once; `drain` reports.
     freed_twice: bool = false,
     /// A pass over it ended with too little room to go on.
     full: bool = false,
     word: u8 = 0,
     words: u8 = 0,
+    /// Slots below this were handed out before, so a free one holds the poison.
+    touched: u32 = 0,
+    /// Slots a pass covers at least.
+    window: u32 = 0,
+    /// Where this pass ends.
+    end: u32 = 0,
     /// Slabs in the run, for a medium allocation.
     run: u8 = 0,
     slot: u32 = 0,
@@ -162,7 +165,7 @@ const Slab = struct {
     remote: [words_max]std.atomic.Value(u64) = @splat(.init(0)),
 
     fn wordMask(s: *const Slab, w: usize) u64 {
-        const left = s.capacity - w * 64;
+        const left = s.end - w * 64;
         return if (left >= 64) ~@as(u64, 0) else (@as(u64, 1) << @intCast(left)) - 1;
     }
 
@@ -189,13 +192,14 @@ const Slab = struct {
         s.class = @intCast(class);
         s.queued = false;
         s.touched = 0;
+        s.word = 0;
         s.freed_twice = false;
         s.run = 1;
         s.slot = slot;
         s.reciprocal = @intCast((@as(u64, 1 << 32) + slot - 1) / slot);
         s.capacity = slab_len / slot;
         s.words = @intCast((s.capacity + 63) / 64);
-        s.window = @intCast(@min(s.words, window / slot / 64 + 1));
+        s.window = @min(s.capacity, @max(min_window, window / slot));
         s.used = 0;
         s.owner = owner;
         s.prev = null;
@@ -212,37 +216,33 @@ const Slab = struct {
         @atomicStore(u64, &s.live[w], value, .monotonic);
     }
 
+    /// A pass covers twice what is in use, so at least half of it is free,
+    /// and the memory touched follows the memory needed.
     fn startPass(s: *Slab) void {
         s.full = false;
+        s.end = @min(s.capacity, @max(s.window, 2 * s.used));
         s.harvest(0);
-        s.enter(0, ~s.live[0] & s.wordMask(0));
+        s.word = 0;
+        s.avail = ~s.live[0] & s.wordMask(0);
     }
 
-    fn enter(s: *Slab, w: usize, avail: u64) void {
-        s.word = @intCast(w);
-        s.avail = avail;
-        s.reused = w < s.touched;
-        s.touched = @max(s.touched, s.word + 1);
-    }
-
-    /// Moves to the next word with room. False at the end of the pass.
+    /// Moves to the next word with room, starting over at the end of a pass
+    /// that left part of the slab out. False at the end of the slab.
     fn advance(s: *Slab) bool {
         var w: usize = s.word;
-        if (w + 1 == s.window and s.used <= @as(u32, s.window) * 32) {
+        while (true) {
+            while ((w + 1) * 64 < s.end) {
+                w += 1;
+                s.harvest(w);
+                s.word = @intCast(w);
+                s.avail = ~s.live[w] & s.wordMask(w);
+                if (s.avail != 0) return true;
+            }
+            if (s.end == s.capacity) return false;
             s.startPass();
             if (s.avail != 0) return true;
             w = 0;
         }
-        while (w + 1 < s.words) {
-            w += 1;
-            s.harvest(w);
-            const avail = ~s.live[w] & s.wordMask(w);
-            if (avail != 0) {
-                s.enter(w, avail);
-                return true;
-            }
-        }
-        return false;
     }
 };
 
@@ -354,6 +354,8 @@ pub fn Ward(comptime config: Config) type {
         var free_dirty: usize = 0;
         var free_slabs: usize = 0;
         var used_slabs: usize = 0;
+        /// Slabs in medium allocations.
+        var medium_slabs: std.atomic.Value(usize) = .init(0);
         var idle: ?*Heap = null;
         var heap_block: []u8 = &.{};
         var shared: [if (shared_heaps) max_heaps else 0]Heap = @splat(.{});
@@ -380,7 +382,7 @@ pub fn Ward(comptime config: Config) type {
                 var s = h.current[class];
                 if (s.avail == 0) {
                     if (config.sample_every != 0) if (trySample(h, len, alignment, ra)) |p| return p;
-                    if (s.word + 1 >= s.words or !s.advance()) {
+                    if (!s.advance()) {
                         s = refill(h, class) orelse return null;
                     }
                 }
@@ -391,7 +393,9 @@ pub fn Ward(comptime config: Config) type {
                 s.used += 1;
                 const slot: usize = @as(usize, w) * 64 + bit;
                 const p: [*]u8 = @ptrFromInt(s.base + slot * s.slot);
-                if (config.verify_poison and config.poison != 0 and s.reused) {
+                if (slot >= s.touched) {
+                    s.touched = @intCast(slot + 1);
+                } else if (config.verify_poison and config.poison != 0) {
                     if (!poisonIntact(p, s.slot)) {
                         @branchHint(.cold);
                         // The slot stays out of use: whoever wrote may write again.
@@ -889,9 +893,8 @@ pub fn Ward(comptime config: Config) type {
         /// Gives back a run of slabs nothing points to any more. Takes the
         /// lock, but not for the system call.
         fn releaseSlabs(first: *Slab, n: usize) void {
-            const in_use = @atomicLoad(usize, &used_slabs, .monotonic);
             const dirty = @atomicLoad(usize, &free_dirty, .monotonic) + n;
-            const keep = dirty <= @max(config.retain_slabs, in_use / 4);
+            const keep = dirty <= @max(config.retain_slabs, medium_slabs.load(.monotonic) / 4);
             if (!keep) os.discard(@alignCast(@as([*]u8, @ptrFromInt(first.base))[0 .. n * slab_len]));
             lock();
             defer unlock();
@@ -971,6 +974,7 @@ pub fn Ward(comptime config: Config) type {
             initSecret();
             const s, _ = takeSlabs(n) orelse return null;
             for (@as([*]Slab, @ptrCast(s))[1..n]) |*inner| inner.kind = .interior;
+            _ = medium_slabs.fetchAdd(n, .monotonic);
             s.kind = .medium;
             s.run = @intCast(n);
             s.slot = @intCast(n * slab_len);
@@ -990,6 +994,7 @@ pub fn Ward(comptime config: Config) type {
                 return report(.double_free, @intFromPtr(memory.ptr), memory.len, ra);
             }
             fillPoison(memory.ptr, s.slot);
+            _ = medium_slabs.fetchSub(s.run, .monotonic);
             releaseSlabs(s, s.run);
         }
 
