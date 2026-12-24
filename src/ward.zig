@@ -46,7 +46,6 @@ const Checks = @import("checks.zig").Checks;
 const Segments = @import("segments.zig").Segments;
 const spinLock = @import("segments.zig").spinLock;
 const Heaps = @import("heaps.zig").Heaps;
-const shared_heaps = @import("heaps.zig").shared_heaps;
 const Huge = @import("huge.zig").Huge;
 const Alignment = std.mem.Alignment;
 const Heap = slab.Heap;
@@ -166,14 +165,7 @@ pub fn Ward(comptime config: Config) type {
                 @branchHint(.cold);
                 return checks.report(.double_free, @intFromPtr(memory.ptr), memory.len, ra);
             }
-            const owner = s.owner;
-            if (s.remote_count.fetchAdd(1, .acq_rel) != 0) return;
-            var head = owner.pending.load(.monotonic);
-            while (true) {
-                s.remote_next = head;
-                head = owner.pending.cmpxchgWeak(head, s, .seq_cst, .monotonic) orelse break;
-            }
-            if (shared_heaps or owner.parked.load(.seq_cst)) heaps.drainParked(owner);
+            heaps.countRemote(s);
         }
 
         fn resize(_: *anyopaque, memory: []u8, alignment: Alignment, new_len: usize, ra: usize) bool {

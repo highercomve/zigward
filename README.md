@@ -102,3 +102,5 @@ Repeat it with `zig build bench` and `bench/run.py`.
 `LAWS.md`: it breaks the code each law protects, one condition at a time, and
 fails if the tests don't notice
 ([ziglaws](https://github.com/highercomve/ziglaws)).
+`zig build atlas` maps the code and checks its layers
+([zigatlas](https://github.com/highercomve/zigatlas)).

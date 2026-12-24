@@ -19,7 +19,7 @@ const slab_len = slab.slab_len;
 
 /// Whether a thread's heap can be returned when the thread exits.
 const exit_hook = builtin.link_libc and builtin.os.tag != .windows and !builtin.single_threaded;
-pub const shared_heaps = !exit_hook and !builtin.single_threaded;
+const shared_heaps = !exit_hook and !builtin.single_threaded;
 const max_heaps = 128;
 
 pub fn Heaps(comptime config: Config) type {
@@ -162,6 +162,20 @@ pub fn Heaps(comptime config: Config) type {
             return s.capacity -| s.used >= @max(1, s.capacity / 8);
         }
 
+        /// Counts a free by another thread, whose bit in `remote` is already
+        /// set, and queues the slab for its owner if it is the first one.
+        pub inline fn countRemote(s: *Slab) void {
+            // Read first: after the count the slab may be someone else's.
+            const owner = s.owner;
+            if (s.remote_count.fetchAdd(1, .acq_rel) != 0) return;
+            var head = owner.pending.load(.monotonic);
+            while (true) {
+                s.remote_next = head;
+                head = owner.pending.cmpxchgWeak(head, s, .seq_cst, .monotonic) orelse break;
+            }
+            if (shared_heaps or owner.parked.load(.seq_cst)) drainParked(owner);
+        }
+
         /// Takes in slabs other threads freed slots of, a bounded number so
         /// that no single allocation pays for a long backlog.
         pub fn drain(h: *Heap, limit: usize) void {
@@ -211,7 +225,7 @@ pub fn Heaps(comptime config: Config) type {
 
         /// Drains a heap whose thread is gone, or a shared one nobody holds
         /// (its holder looks again when it lets go).
-        pub noinline fn drainParked(h: *Heap) void {
+        noinline fn drainParked(h: *Heap) void {
             while (h.pending.load(.seq_cst) != null) {
                 if (!enterParked(h)) return;
                 defer h.mutex.unlock();

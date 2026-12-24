@@ -60,6 +60,9 @@ pub fn build(b: *std.Build) void {
     if (b.pkg_hash.len == 0) if (b.lazyImport(@This(), "zigatlas")) |atlas| {
         _ = atlas.addAtlasStep(b, .{
             .name = "zigward",
+            // It still calls the generic types long functions, though their
+            // methods are short. An `@atlas allow` there would also mute
+            // every finding inside them, so those stay listed.
             // Top to bottom: a file may import its own layer and those below.
             .layers = &.{
                 .{ .name = "api", .paths = &.{"src/root.zig"} },
