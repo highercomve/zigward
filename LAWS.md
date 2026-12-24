@@ -1,0 +1,67 @@
+# zigward laws
+
+What the allocator promises. `zig build laws` runs each law's test, then
+breaks the code that keeps it and checks that the test notices.
+
+## no-shared-memory
+
+No two live allocations overlap, and none loses its contents, its alignment or its place in the count.
+
+- Source: README.md
+- Enforced by: test `ward::no-shared-memory: random use keeps contents, alignment and counts right`, test `ward::no-shared-memory: slots are reused late, but within the window`, test `ward::no-shared-memory: resizing in place uses the whole slot and no more`
+- Subject: `src/ward.zig:Slab.advance`, `src/ward.zig:Ward.resize`
+- Status: agreed 2026-12-24
+
+## remote-frees-arrive
+
+No slot freed by another thread is lost or handed out before that free.
+
+- Source: README.md
+- Enforced by: test `ward::remote-frees-arrive: threads free each other's memory, across generations of threads`, test `ward::remote-frees-arrive: slabs that empty while they are drained`
+- Subject: `src/ward.zig:Slab.harvest`, `src/ward.zig:Ward.drain`
+- Status: agreed 2026-12-24
+
+## memory-comes-back
+
+No slab stays in use once everything in it is freed, whichever thread frees it, except one per size class, and except what a thread that is still running but idle allocated, until it allocates, frees or calls `collect`.
+
+- Source: README.md
+- Enforced by: test `ward::memory-comes-back: a finished thread's allocations`, test `ward::memory-comes-back: what an idle thread allocated, when it collects`
+- Subject: `src/ward.zig:Ward.drainParked`, `src/ward.zig:Ward.collect`, `src/ward.zig:Ward.settle`
+- Status: agreed 2026-12-24
+
+## bad-frees-are-refused
+
+No free of a pointer, length or alignment that isn't a live allocation changes the heap.
+
+- Source: README.md
+- Enforced by: test `ward::bad-frees-are-refused: a wrong length, a wrong alignment and an inner pointer`, test `ward::bad-frees-are-refused: a double free`, test `ward::bad-frees-are-refused: a double free from two threads`, test `ward::bad-frees-are-refused: two threads freeing the same allocation at once`, test `ward::bad-frees-are-refused: a huge length on a small pointer`, test `ward::bad-frees-are-refused: resizing a sample or a foreign pointer`
+- Subject: `src/ward.zig:Ward.check`, `src/ward.zig:Ward.checkHuge`
+- Status: agreed 2026-12-24
+
+## overflows-are-found
+
+No write just past an allocation survives its free unnoticed.
+
+- Source: README.md
+- Enforced by: test `ward::overflows-are-found: a write past the end, for every size`
+- Subject: `src/ward.zig:Ward.canaryIntact`
+- Status: agreed 2026-12-24
+
+## late-writes-are-found
+
+No slot with a changed fill is handed out again.
+
+- Source: README.md
+- Enforced by: test `ward::late-writes-are-found: a write after free, when the slot comes round again`
+- Subject: `src/ward.zig:Ward.poisonIntact`
+- Status: agreed 2026-12-24
+
+## stale-handles-find-nothing
+
+No handle reaches an object other than the one it was made for.
+
+- Source: README.md
+- Enforced by: test `ward::stale-handles-find-nothing: a handle outlives its object`, test `ward::stale-handles-find-nothing: a slot out of generations is retired`
+- Subject: `src/pool.zig:Pool.get`, `src/pool.zig:Pool.remove`
+- Status: agreed 2026-12-24

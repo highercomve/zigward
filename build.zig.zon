@@ -1,0 +1,14 @@
+.{
+    .name = .zigward,
+    .version = "0.1.0",
+    .fingerprint = 0x39b622d32d0a6020,
+    .minimum_zig_version = "0.16.0",
+    .dependencies = .{
+        .ziglaws = .{
+            .url = "git+https://github.com/highercomve/ziglaws?ref=v0.1.0#14f2c057add06611341f25431d5fb60bb7d0ad06",
+            .hash = "ziglaws-0.1.0-FJQm4CFeAQBL7-OUqhmWAnPi08yXl7XQcHx-1CGaSDyi",
+            .lazy = true,
+        },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "bench", "README.md", "LICENSE", "LAWS.md" },
+}
