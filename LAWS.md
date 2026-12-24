@@ -36,7 +36,7 @@ No free of a pointer, length or alignment that isn't a live allocation changes t
 
 - Source: README.md
 - Enforced by: test `ward::bad-frees-are-refused: a wrong length, a wrong alignment and an inner pointer`, test `ward::bad-frees-are-refused: a double free`, test `ward::bad-frees-are-refused: a double free from two threads`, test `ward::bad-frees-are-refused: two threads freeing the same allocation at once`, test `ward::bad-frees-are-refused: a huge length on a small pointer`, test `ward::bad-frees-are-refused: resizing a sample or a foreign pointer`
-- Subject: `src/ward.zig:Ward.check`, `src/huge.zig:Huge.check`
+- Subject: `src/ward.zig:Ward.check`, `src/slab.zig:Slab.isFreed`, `src/huge.zig:Huge.check`
 - Status: agreed 2026-12-24
 
 ## overflows-are-found
