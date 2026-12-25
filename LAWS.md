@@ -9,7 +9,7 @@ No two live allocations overlap, and none loses its contents, its alignment or i
 
 - Source: README.md
 - Enforced by: test `ward::no-shared-memory: random use keeps contents, alignment and counts right`, test `ward::no-shared-memory: slots are reused late, but within the window`, test `ward::no-shared-memory: resizing in place uses the whole slot and no more`
-- Subject: `src/slab.zig:Slab.advance`, `src/ward.zig:Ward.resize`
+- Subject: `src/slab.zig:Slab.advance`, `src/ward.zig:Ward.tryResize`
 - Status: agreed 2026-12-24
 
 ## remote-frees-arrive
@@ -23,21 +23,21 @@ No slot freed by another thread is lost or handed out before that free.
 
 ## memory-comes-back
 
-No slab stays in use once everything in it is freed, whichever thread frees it, except one per size class, and except what a thread that is still running but idle allocated, until it allocates, frees or calls `collect`.
+No slab stays in use once everything in it is freed, whichever thread frees it, except two per size class, the one it hands out from and a spare (one, once the thread is gone or called `collect`), and except what a thread that is still running but idle allocated, until it allocates, frees or calls `collect`.
 
 - Source: README.md
-- Enforced by: test `ward::memory-comes-back: a finished thread's allocations`, test `ward::memory-comes-back: what an idle thread allocated, when it collects`
+- Enforced by: test `ward::memory-comes-back: a finished thread's allocations`, test `ward::memory-comes-back: what an idle thread allocated, when it collects`, test `ward::memory-comes-back: a finished thread's heap keeps one empty slab per size`, test `ward::memory-comes-back: a running thread keeps two empty slabs per size at most`, test `ward::memory-comes-back: freed by a thread that can't get a heap of its own`
 - Subject: `src/heaps.zig:Heaps.drainParked`, `src/heaps.zig:Heaps.collect`, `src/heaps.zig:Heaps.settle`
-- Status: agreed 2026-12-24
+- Status: agreed 2026-12-25
 
 ## bad-frees-are-refused
 
-No free of a pointer, length or alignment that isn't a live allocation changes the heap.
+No free or resize of a pointer, length or alignment that isn't a live allocation changes the heap.
 
 - Source: README.md
-- Enforced by: test `ward::bad-frees-are-refused: a wrong length, a wrong alignment and an inner pointer`, test `ward::bad-frees-are-refused: a double free`, test `ward::bad-frees-are-refused: a double free from two threads`, test `ward::bad-frees-are-refused: two threads freeing the same allocation at once`, test `ward::bad-frees-are-refused: a huge length on a small pointer`, test `ward::bad-frees-are-refused: resizing a sample or a foreign pointer`
-- Subject: `src/ward.zig:Ward.check`, `src/slab.zig:Slab.isFreed`, `src/huge.zig:Huge.check`
-- Status: agreed 2026-12-24
+- Enforced by: test `ward::bad-frees-are-refused: a wrong length, a wrong alignment and an inner pointer`, test `ward::bad-frees-are-refused: a double free`, test `ward::bad-frees-are-refused: a double free from two threads`, test `ward::bad-frees-are-refused: two threads freeing the same allocation at once`, test `ward::bad-frees-are-refused: a huge length on a small pointer`, test `ward::bad-frees-are-refused: resizing a sample or a foreign pointer`, test `ward::bad-frees-are-refused: a resize after the free`, test `ward::bad-frees-are-refused: the length from before a resize, or of the slot's last user`, test `ward::bad-frees-are-refused: one report for one bad call`, test `ward::bad-frees-are-refused: a slab isn't given up under another thread's second free`, test `ward::bad-frees-are-refused: samples given with a wrong length or after their free`
+- Subject: `src/ward.zig:Ward.check`, `src/slab.zig:Slab.isFreed`, `src/huge.zig:Huge.check`, `src/slab.zig:Slab.seal`, `src/ward.zig:Ward.checkLive`, `src/sample.zig:Pool.check`
+- Status: agreed 2026-12-25
 
 ## overflows-are-found
 
@@ -50,16 +50,16 @@ No write just past an allocation survives its free unnoticed.
 
 ## late-writes-are-found
 
-No slot with a changed fill is handed out again.
+No slot or medium allocation with a changed fill is handed out again, as long as its memory stayed with the allocator.
 
 - Source: README.md
-- Enforced by: test `ward::late-writes-are-found: a write after free, when the slot comes round again`
-- Subject: `src/checks.zig:Checks.poisonIntact`
-- Status: agreed 2026-12-24
+- Enforced by: test `ward::late-writes-are-found: a write after free, when the slot comes round again`, test `ward::late-writes-are-found: in a medium allocation`, test `ward::late-writes-are-found: and only the memory written to is given up`
+- Subject: `src/checks.zig:Checks.poisonIntact`, `src/segments.zig:Segments.takeChecked`
+- Status: agreed 2026-12-25
 
 ## stale-handles-find-nothing
 
-No handle reaches an object other than the one it was made for.
+In the pool that made it, no handle reaches an object other than the one it was made for.
 
 - Source: README.md
 - Enforced by: test `ward::stale-handles-find-nothing: a handle outlives its object`, test `ward::stale-handles-find-nothing: a slot out of generations is retired`
@@ -71,6 +71,6 @@ No handle reaches an object other than the one it was made for.
 With `track_leaks`, `leaks` lists every live allocation once, with its current length, and nothing that was freed.
 
 - Source: README.md
-- Enforced by: test `ward::leaks-are-listed: what is live, by the place that allocated it`, test `ward::leaks-are-listed: resized, moved and wrongly freed allocations`, test `ward::leaks-are-listed: threads that free each other's memory`
-- Subject: `src/leaks.zig:Leaks.free`, `src/leaks.zig:Leaks.resize`, `src/leaks.zig:Leaks.remap`
+- Enforced by: test `ward::leaks-are-listed: what is live, by the place that allocated it`, test `ward::leaks-are-listed: resized, moved and wrongly freed allocations`, test `ward::leaks-are-listed: threads that free each other's memory`, test `ward::leaks-are-listed: a free that was refused`, test `ward::leaks-are-listed: written past its end with what freed memory holds`, test `ward::leaks-are-listed: while a refused free is being reported`, test `ward::leaks-are-listed: nothing two threads freed at once`, test `ward::leaks-are-listed: with the length it has, and only that length frees it`, test `ward::leaks-are-listed: no allocation without a record`, test `ward::leaks-are-listed: the newer of two allocations at an address`
+- Subject: `src/leaks.zig:Leaks.free`, `src/leaks.zig:Leaks.alloc`, `src/leaks.zig:Leaks.change`, `src/leaks.zig:Leaks.settle`, `src/leaks.zig:Leaks.take`, `src/ward.zig:Ward.isGone`
 - Status: agreed 2026-12-25

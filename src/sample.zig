@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const os = @import("os.zig");
+const Problem = @import("config.zig").Problem;
 const Alignment = std.mem.Alignment;
 
 const count = 64;
@@ -22,8 +23,9 @@ pub const Sample = struct {
     freed_by: usize = 0,
 };
 
-/// All of it needs the caller's lock.
+/// All of it needs the caller's lock, except `contains`.
 pub const Pool = struct {
+    /// Set last, and atomically: `find` and `contains` read it unlocked.
     base: usize = 0,
     page: usize = 0,
     failed: bool = false,
@@ -52,10 +54,9 @@ pub const Pool = struct {
         return memory.ptr + offset;
     }
 
-    pub const Outcome = enum { not_ours, ok, invalid_pointer, double_free, wrong_size, overflow };
-
-    pub fn free(p: *Pool, memory: []u8, alignment: Alignment, ra: usize) Outcome {
-        const at = p.index(@intFromPtr(memory.ptr)) orelse return .not_ours;
+    /// What keeps this from being a live sample, given as it was allocated.
+    pub fn check(p: *const Pool, memory: []u8, alignment: Alignment) ?Problem {
+        const at = p.index(@intFromPtr(memory.ptr)) orelse return .invalid_pointer;
         const s = &p.slots[at];
         if (s.address != @intFromPtr(memory.ptr)) return .invalid_pointer;
         if (s.state != .live) return .double_free;
@@ -64,11 +65,23 @@ pub const Pool = struct {
         const begin = s.address - @intFromPtr(page.ptr);
         const clean = std.mem.allEqual(u8, page[0..begin], fill) and
             std.mem.allEqual(u8, page[begin + s.len ..], fill);
+        return if (clean) null else .overflow;
+    }
+
+    /// Null if it is freed now.
+    pub fn free(p: *Pool, memory: []u8, alignment: Alignment, ra: usize) ?Problem {
+        if (p.check(memory, alignment)) |problem| return problem;
+        const at = p.index(@intFromPtr(memory.ptr)).?;
+        const s = &p.slots[at];
         s.state = .freed;
         s.freed_by = ra;
         p.live -= 1;
-        _ = os.protect(page, .none);
-        return if (clean) .ok else .overflow;
+        _ = os.protect(p.data(at), .none);
+        return null;
+    }
+
+    pub fn contains(p: *const Pool, address: usize) bool {
+        return p.index(address) != null;
     }
 
     /// What is known about the sampled allocation at or next to `address`.
@@ -90,7 +103,7 @@ pub const Pool = struct {
             p.failed = true;
             return false;
         }
-        p.base = @intFromPtr(memory);
+        @atomicStore(usize, &p.base, @intFromPtr(memory), .release);
         return true;
     }
 
@@ -99,10 +112,12 @@ pub const Pool = struct {
         return first[0..p.page];
     }
 
-    /// The slot whose data page, or the guard after it, holds `address`.
+    /// The slot whose data page, or the guard after it, holds `address`. The
+    /// first guard counts as the first slot's.
     fn index(p: *const Pool, address: usize) ?usize {
-        if (p.base == 0 or address < p.base + p.page) return null;
-        const at = (address - p.base - p.page) / (2 * p.page);
+        const base = @atomicLoad(usize, &p.base, .acquire);
+        if (base == 0 or address < base) return null;
+        const at = (address - base -| p.page) / (2 * p.page);
         return if (at < count) at else null;
     }
 };

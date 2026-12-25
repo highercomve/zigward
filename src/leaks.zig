@@ -7,78 +7,108 @@
 
 const std = @import("std");
 const public = @import("config.zig");
-const spinLock = @import("segments.zig").spinLock;
+const os = @import("os.zig");
+const spinLock = os.spinLock;
 const Alignment = std.mem.Alignment;
 const Leak = public.Leak;
-const VTable = std.mem.Allocator.VTable;
+const Problem = public.Problem;
+const Resized = public.Resized;
 
 /// Never the allocator being watched.
 const own = std.heap.page_allocator;
 
-/// Tracks what is allocated through `inner`. The configuration only keeps two
-/// allocators' records apart.
-pub fn Leaks(comptime config: public.Config, comptime inner: VTable) type {
+/// Wraps `inner`: an allocator's calls, which return what is wrong instead of
+/// reporting it. By the time that is reported the records are right again.
+/// The configuration only keeps two allocators' records apart.
+pub fn Leaks(comptime config: public.Config, comptime inner: anytype) type {
     return struct {
-        pub const vtable: VTable = .{ .alloc = alloc, .resize = resize, .remap = remap, .free = free };
-
         const Record = struct { len: usize, alignment: Alignment, stack: Leak.Stack };
 
         var lock: std.atomic.Mutex = .unlocked;
         /// By address. Removing leaves no gaps, so it stays fast however long
         /// the program runs.
         var records: std.AutoArrayHashMapUnmanaged(usize, Record) = .empty;
+        /// Records `take` holds out for a moment. They keep their room.
+        var taken: usize = 0;
 
         comptime {
             std.debug.assert(config.track_leaks);
         }
 
-        fn alloc(ctx: *anyopaque, len: usize, alignment: Alignment, ra: usize) ?[*]u8 {
-            const p = inner.alloc(ctx, len, alignment, ra) orelse return null;
+        pub fn alloc(len: usize, alignment: Alignment, ra: usize) ?[*]u8 {
+            const p = inner.alloc(len, alignment, ra) orelse return null;
             const record: Record = .{ .len = len, .alignment = alignment, .stack = capture(ra) };
             const kept = blk: {
                 spinLock(&lock);
                 defer lock.unlock();
-                records.put(own, @intFromPtr(p), record) catch break :blk false;
+                if (os.failing(.map)) break :blk false;
+                records.ensureTotalCapacity(own, records.count() + taken + 1) catch break :blk false;
+                records.putAssumeCapacity(@intFromPtr(p), record);
                 break :blk true;
             };
             if (kept) return p;
-            inner.free(ctx, p[0..len], alignment, ra);
+            _ = inner.free(p[0..len], alignment, ra);
             return null;
         }
 
-        /// The record goes first: once freed, the address may be another
-        /// thread's. A free that doesn't match is refused, so it keeps it.
-        fn free(ctx: *anyopaque, memory: []u8, alignment: Alignment, ra: usize) void {
-            {
-                spinLock(&lock);
-                defer lock.unlock();
-                const address = @intFromPtr(memory.ptr);
-                if (records.get(address)) |r| {
-                    if (r.len == memory.len and r.alignment == alignment) _ = records.swapRemove(address);
-                }
+        /// Takes out the record of an allocation that is about to be freed or
+        /// moved: from then on the address may be another thread's. Null if
+        /// there is none; `inner` knows what is wrong then.
+        fn take(memory: []u8, alignment: Alignment) error{WrongSize}!?Record {
+            spinLock(&lock);
+            defer lock.unlock();
+            const r = records.get(@intFromPtr(memory.ptr)) orelse return null;
+            if (r.len != memory.len or r.alignment != alignment) return error.WrongSize;
+            _ = records.swapRemove(@intFromPtr(memory.ptr));
+            taken += 1;
+            return r;
+        }
+
+        /// Ends a `take`: with the record, or null if the allocation is gone.
+        /// One that is there by now is newer: the address was handed out again.
+        fn settle(address: usize, record: ?Record) void {
+            spinLock(&lock);
+            defer lock.unlock();
+            taken -= 1;
+            const r = record orelse return;
+            const entry = records.getOrPutAssumeCapacity(address);
+            if (!entry.found_existing) entry.value_ptr.* = r;
+        }
+
+        pub fn free(memory: []u8, alignment: Alignment, ra: usize) ?Problem {
+            const record = take(memory, alignment) catch return .wrong_size;
+            const problem = inner.free(memory, alignment, ra);
+            if (record) |r| settle(@intFromPtr(memory.ptr), if (stillLive(problem)) r else null);
+            return problem;
+        }
+
+        pub fn resize(memory: []u8, alignment: Alignment, new_len: usize) Resized {
+            return change(inner.resize, memory, alignment, new_len);
+        }
+
+        pub fn remap(memory: []u8, alignment: Alignment, new_len: usize) Resized {
+            return change(inner.remap, memory, alignment, new_len);
+        }
+
+        fn change(call: anytype, memory: []u8, alignment: Alignment, new_len: usize) Resized {
+            const record = take(memory, alignment) catch return .{ .refused = .wrong_size };
+            const result = call(memory, alignment, new_len);
+            var r = record orelse return result;
+            switch (result) {
+                .at => |p| {
+                    r.len = new_len;
+                    settle(@intFromPtr(p), r);
+                },
+                .no_room => settle(@intFromPtr(memory.ptr), r),
+                .refused => |problem| settle(@intFromPtr(memory.ptr), if (stillLive(problem)) r else null),
             }
-            inner.free(ctx, memory, alignment, ra);
+            return result;
         }
 
-        fn resize(ctx: *anyopaque, memory: []u8, alignment: Alignment, new_len: usize, ra: usize) bool {
-            spinLock(&lock);
-            defer lock.unlock();
-            if (!inner.resize(ctx, memory, alignment, new_len, ra)) return false;
-            if (records.getPtr(@intFromPtr(memory.ptr))) |r| r.len = new_len;
-            return true;
-        }
-
-        fn remap(ctx: *anyopaque, memory: []u8, alignment: Alignment, new_len: usize, ra: usize) ?[*]u8 {
-            // Held throughout: nobody else can record the old address before
-            // it is given up here.
-            spinLock(&lock);
-            defer lock.unlock();
-            const p = inner.remap(ctx, memory, alignment, new_len, ra) orelse return null;
-            var entry = records.fetchSwapRemove(@intFromPtr(memory.ptr)) orelse return p;
-            entry.value.len = new_len;
-            // The removal just made room.
-            records.putAssumeCapacity(@intFromPtr(p), entry.value);
-            return p;
+        /// After a double free by two threads at once the memory is gone,
+        /// also for the one that had the record and lost.
+        fn stillLive(problem: ?Problem) bool {
+            return if (problem) |p| p != .double_free else false;
         }
 
         fn capture(ra: usize) Leak.Stack {
@@ -122,6 +152,8 @@ pub fn Leaks(comptime config: public.Config, comptime inner: VTable) type {
         pub fn reportLeaks() usize {
             const list = leaks(own) catch {
                 std.debug.print("zigward: out of memory while listing leaks\n", .{});
+                spinLock(&lock);
+                defer lock.unlock();
                 return records.count();
             };
             defer own.free(list);

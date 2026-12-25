@@ -19,19 +19,24 @@ pub inline fn bitOf(n: usize) u64 {
     return @as(u64, 1) << @intCast(n % 64);
 }
 
-const Kind = enum(u8) { free, small, medium, interior };
+pub const Kind = enum(u8) { free, small, medium, interior };
 
 pub const Slab = struct {
     kind: Kind = .free,
     class: u8 = 0,
     /// In its heap's queue of slabs with room (the current one is not).
     queued: bool = false,
-    /// `harvest` found a slot freed by two threads at once; `drain` reports.
-    freed_twice: bool = false,
+    /// The first 64 bytes hold the fill of a freed medium allocation.
+    filled: bool = false,
     /// A pass over it ended with too little room to go on.
     full: bool = false,
     word: u8 = 0,
     words: u8 = 0,
+    /// Slots `word` had to hand out, for the sampling rate.
+    given: u8 = 0,
+    /// One more than a slot `harvest` found freed by two threads at once, for
+    /// `drain` to report; 0 for none.
+    freed_twice: u32 = 0,
     /// Slots below this were handed out before, so a free one holds the poison.
     touched: u32 = 0,
     /// Slots a pass covers at least.
@@ -77,20 +82,19 @@ pub const Slab = struct {
             // not make the slab look emptier than it is.
             @branchHint(.cold);
             s.used += @popCount(extra);
-            s.freed_twice = true;
+            s.freed_twice = @intCast(w * 64 + @ctz(extra) + 1);
         }
         s.storeLive(w, s.live[w] & ~freed);
     }
 
-    /// Makes it an empty slab of `class`.
+    /// Makes it an empty slab of `class`. Its kind goes last: until then
+    /// `stats` in another thread leaves it alone.
     pub fn init(s: *Slab, class: usize, owner: *Heap, window: usize) void {
         const slot: u32 = @intCast(classes.size(class));
-        s.kind = .small;
         s.class = @intCast(class);
         s.queued = false;
         s.touched = 0;
-        s.word = 0;
-        s.freed_twice = false;
+        s.freed_twice = 0;
         s.run = 1;
         s.slot = slot;
         s.reciprocal = @intCast((@as(u64, 1 << 32) + slot - 1) / slot);
@@ -106,6 +110,27 @@ pub const Slab = struct {
             f.* = .init(0);
         }
         s.startPass();
+        s.setKind(.small);
+    }
+
+    pub inline fn setKind(s: *Slab, kind: Kind) void {
+        @atomicStore(Kind, &s.kind, kind, .release);
+    }
+
+    /// Closes an empty slab to other threads, so it can be given up: with
+    /// every slot marked as freed, their late second frees are refused. False
+    /// if one is under way: it set its bit when the owner freed the same slot
+    /// and will still count it, so the slab must stay until `drain` has both.
+    pub fn seal(s: *Slab) bool {
+        assert(s.used == 0);
+        const words = (s.touched + 63) / 64;
+        for (s.remote[0..words], 0..) |*f, w| {
+            // The same word the other thread updates: one of the two is first.
+            if (f.cmpxchgStrong(0, ~@as(u64, 0), .acq_rel, .monotonic) == null) continue;
+            for (s.remote[0..w]) |*sealed| sealed.store(0, .release);
+            return false;
+        }
+        return true;
     }
 
     pub inline fn slotIndex(s: *const Slab, address: usize) usize {
@@ -129,8 +154,13 @@ pub const Slab = struct {
         s.full = false;
         s.end = @min(s.capacity, @max(s.window, 2 * s.used));
         s.harvest(0);
-        s.word = 0;
-        s.avail = ~s.live[0] & s.wordMask(0);
+        s.setWord(0);
+    }
+
+    inline fn setWord(s: *Slab, w: usize) void {
+        s.word = @intCast(w);
+        s.avail = ~s.live[w] & s.wordMask(w);
+        s.given = @popCount(s.avail);
     }
 
     /// Moves to the next word with room, starting over at the end of a pass
@@ -141,8 +171,7 @@ pub const Slab = struct {
             while ((w + 1) * 64 < s.end) {
                 w += 1;
                 s.harvest(w);
-                s.word = @intCast(w);
-                s.avail = ~s.live[w] & s.wordMask(w);
+                s.setWord(w);
                 if (s.avail != 0) return true;
             }
             if (s.end == s.capacity) return false;
@@ -201,6 +230,8 @@ pub const Segment = struct {
     free: u16,
     /// Bit n: slab n holds old contents, not zeroed pages.
     dirty: u16,
+    /// Its longest run of free slabs: the list it is in.
+    run: u8,
     prev: ?*Segment,
     next: ?*Segment,
     /// Every segment, for `stats`.
@@ -211,6 +242,14 @@ pub const Segment = struct {
     /// The segment that holds `address`, if `address` is in one.
     pub inline fn of(address: usize) *Segment {
         return @ptrFromInt(address & ~@as(usize, segment_len - 1));
+    }
+
+    /// The longest run of ones in `free`.
+    pub fn longestRun(free: u16) u8 {
+        var left = free;
+        var n: u8 = 0;
+        while (left != 0) : (n += 1) left &= left >> 1;
+        return n;
     }
 
     /// Which slab of its segment `address` is in.

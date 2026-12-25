@@ -1,6 +1,8 @@
 //! One workload with one allocator per process, so no run inherits another's
 //! heap: `bench <allocator> <workload> <threads>`. Prints nanoseconds per
-//! operation (an allocation with its free) and the peak and final RSS.
+//! operation (an allocation with its free) and the peak and final RSS. Every
+//! thread does all the operations, so with more threads it is the time each
+//! of them waits for one, not the time divided by what all of them did.
 //!
 //! The allocator is always called through `std.mem.Allocator` with its
 //! address hidden from the optimizer, as in real code.

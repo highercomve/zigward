@@ -8,7 +8,7 @@ const classes = @import("classes.zig");
 const slab = @import("slab.zig");
 const Checks = @import("checks.zig").Checks;
 const Segments = @import("segments.zig").Segments;
-const spinLock = @import("segments.zig").spinLock;
+const spinLock = @import("os.zig").spinLock;
 const Config = @import("config.zig").Config;
 const Heap = slab.Heap;
 const Slab = slab.Slab;
@@ -38,25 +38,34 @@ pub fn Heaps(comptime config: Config) type {
         var exit_key_ready: bool = false;
 
         pub inline fn takeHeap() ?*Heap {
-            if (shared_heaps) return lockShared();
-            if (tls_heap) |h| {
+            if (currentHeap()) |h| {
                 @branchHint(.likely);
                 return h;
             }
             return adoptHeap();
         }
 
+        /// The heap for a free. Null in a thread that has none: nothing it
+        /// frees is its own then, and it needs no heap for that.
+        pub inline fn currentHeap() ?*Heap {
+            return if (shared_heaps) lockShared() else tls_heap;
+        }
+
         pub inline fn dropHeap(h: *Heap) void {
             if (!shared_heaps) return;
             h.mutex.unlock();
+            // This load may overtake the unlock, and miss a slab queued by a
+            // thread that still found the lock taken. That slab waits for the
+            // heap's next use or `collect`; making sure would cost every
+            // call an atomic read-modify-write.
             if (h.pending.load(.monotonic) != null) drainParked(h);
         }
 
-        fn lockShared() ?*Heap {
+        fn lockShared() *Heap {
             var n = @atomicLoad(u32, &shared_count, .monotonic);
             if (n == 0) {
                 @branchHint(.unlikely);
-                segments.ensureSecret();
+                checks.ensureSecret();
                 n = @intCast(@min(std.Thread.getCpuCount() catch 16, max_heaps));
                 @atomicStore(u32, &shared_count, n, .monotonic);
             }
@@ -75,10 +84,10 @@ pub fn Heaps(comptime config: Config) type {
         /// A heap for a thread that has none: one a finished thread left, or
         /// a new one.
         noinline fn adoptHeap() ?*Heap {
+            checks.ensureSecret();
             const h = blk: {
                 segments.lock();
                 defer segments.unlock();
-                checks.initSecret();
                 if (idle) |h| {
                     idle = h.next_idle;
                     break :blk h;
@@ -103,6 +112,8 @@ pub fn Heaps(comptime config: Config) type {
                 if (!exit_key_ready) exit_key_ready = std.c.pthread_key_create(&exit_key, threadExit) == .SUCCESS;
                 const ready = exit_key_ready;
                 segments.unlock();
+                // Without the hook (a process may run out of keys) the heap
+                // is lost with its thread. The thread can work until then.
                 if (ready) _ = std.c.pthread_setspecific(exit_key, h);
             }
             return h;
@@ -117,14 +128,14 @@ pub fn Heaps(comptime config: Config) type {
                 const s = current.*;
                 // One still in use stays: queueing it halfway through a word
                 // would make its untouched slots look written to.
-                if (s != no_slab and s.used == 0) {
+                if (s != no_slab and s.used == 0 and s.seal()) {
                     current.* = no_slab;
                     segments.releaseSlabs(s, 1);
                 }
                 var next = queue.first;
                 while (next) |x| {
                     next = x.next;
-                    if (x.used != 0) continue;
+                    if (x.used != 0 or !x.seal()) continue;
                     queue.remove(x);
                     segments.releaseSlabs(x, 1);
                 }
@@ -140,7 +151,7 @@ pub fn Heaps(comptime config: Config) type {
         }
 
         /// Finds a slab with room once the current one's pass has ended.
-        pub noinline fn refill(h: *Heap, class: usize) ?*Slab {
+        pub noinline fn refill(h: *Heap, class: usize, ra: usize) ?*Slab {
             const old = h.current[class];
             drain(h, 32);
             if (old != no_slab) {
@@ -153,7 +164,11 @@ pub fn Heaps(comptime config: Config) type {
                 s.startPass();
                 if (s.avail == 0) assert(s.advance());
                 break :blk s;
-            } else newSlab(h, class) orelse return null;
+            } else blk: {
+                const run = segments.takeChecked(1, ra) orelse return null;
+                run[0].init(class, h, config.reuse_window);
+                break :blk &run[0];
+            };
             h.current[class] = s;
             return s;
         }
@@ -190,12 +205,15 @@ pub fn Heaps(comptime config: Config) type {
                 const count = s.remote_count.swap(0, .acq_rel);
                 for (0..s.words) |w| s.harvest(w);
                 s.used -|= count;
-                if (s.freed_twice) {
-                    @branchHint(.cold);
-                    s.freed_twice = false;
-                    checks.report(.double_free, s.base, s.slot, @returnAddress());
-                }
+                const twice = s.freed_twice;
+                s.freed_twice = 0;
+                const base = s.base;
+                const slot = s.slot;
                 settle(h, s);
+                if (twice != 0) {
+                    @branchHint(.cold);
+                    checks.report(.double_free, base + (twice - 1) * slot, slot, 0);
+                }
             }
         }
 
@@ -207,10 +225,20 @@ pub fn Heaps(comptime config: Config) type {
         /// long after handing a lot of memory to others.
         pub fn collect() void {
             if (!shared_heaps) {
-                if (tls_heap) |h| drain(h, all_slabs);
+                if (tls_heap) |h| tidy(h);
                 return;
             }
-            for (&shared) |*h| drainParked(h);
+            // The caller holds none of them, so it can wait.
+            for (&shared) |*h| {
+                spinLock(&h.mutex);
+                tidy(h);
+                dropHeap(h);
+            }
+        }
+
+        fn tidy(h: *Heap) void {
+            drain(h, all_slabs);
+            for (h.current) |s| settle(h, s);
         }
 
         /// A thread that frees into a shared heap may hold another one, so it
@@ -236,27 +264,21 @@ pub fn Heaps(comptime config: Config) type {
 
         /// Puts a slab where its room says it belongs after a free.
         pub noinline fn settle(h: *Heap, s: *Slab) void {
-            if (h.current[s.class] == s) return;
+            const current = h.current[s.class];
             const queue = &h.queues[s.class];
             if (s.full and hasRoom(s)) {
                 s.full = false;
                 queue.push(s);
             }
-            // Keep one, so a loop around an empty slab doesn't thrash.
-            if (s.used == 0 and s.queued and queue.first != queue.last) {
-                queue.remove(s);
-                segments.releaseSlabs(s, 1);
-            }
-        }
-
-        fn newSlab(h: *Heap, class: usize) ?*Slab {
-            const s = blk: {
-                segments.lock();
-                defer segments.unlock();
-                break :blk segments.takeSlabs(1) orelse return null;
-            };
-            s.init(class, h, config.reuse_window);
-            return s;
+            if (s.used != 0) return;
+            // Keep one empty slab, so a loop around it doesn't thrash: the
+            // current one, or the last in the queue.
+            const spare = if (s != current) s else queue.first orelse return;
+            if (!spare.queued or spare.used != 0) return;
+            const only = queue.first == queue.last and (current == no_slab or current.used != 0);
+            if (only or !spare.seal()) return;
+            queue.remove(spare);
+            segments.releaseSlabs(spare, 1);
         }
     };
 }

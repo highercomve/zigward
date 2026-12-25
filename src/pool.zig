@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 
 /// Handles of different `T` are different types, so they can't be mixed up.
+/// One from another pool of the same `T` can: it may find an object here.
 /// Pointers from `get` stay valid until that object is removed: the pool
 /// grows by whole blocks and never moves an object. Not thread-safe.
 pub fn Pool(comptime T: type) type {
@@ -53,6 +54,7 @@ pub fn Pool(comptime T: type) type {
                 p.live += 1;
                 return .{ .index = index, .generation = s.generation };
             }
+            if (p.len == no_slot) return error.OutOfMemory;
             if (p.len == p.blocks.items.len * block_len) {
                 try p.blocks.ensureUnusedCapacity(gpa, 1);
                 p.blocks.appendAssumeCapacity(try gpa.create([block_len]Slot));

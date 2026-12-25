@@ -20,6 +20,6 @@ def worker(core):
         f=p.stdout.split(); res[(w,a)].append((float(f[3]),int(f[4]),int(f[5])))
 ts=[threading.Thread(target=worker,args=(c,)) for c in range(1,1+par)]
 [t.start() for t in ts]; [t.join() for t in ts]
-print('ns/op (min of reps) [final RSS MB]'); print('%-10s'%''+''.join('%19s'%a for a in allocs))
+print('ns per operation of each thread (min of reps) [final RSS MB]'); print('%-10s'%''+''.join('%19s'%a for a in allocs))
 for w in works:
     print('%-10s'%w+''.join('%11.1f [%5.1f]'%(min(r[0] for r in res[(w,a)]),min(r[2] for r in res[(w,a)])/1024) for a in allocs))
