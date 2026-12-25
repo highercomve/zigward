@@ -26,7 +26,7 @@ pub fn build(b: *std.Build) void {
                 .link_libc = libc,
             }),
             .use_llvm = true,
-            .use_lld = target.result.os.tag == .linux,
+            .use_lld = if (target.result.os.tag == .linux) true else null,
         });
         const run = b.addRunArtifact(tests);
         run.skip_foreign_checks = true;
