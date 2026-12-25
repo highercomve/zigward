@@ -23,7 +23,7 @@ const gpa = zigward.Ward(.{}).allocator;
 | Write just past the end | On free or resize, if it changes one of the 8 bytes after the allocation. Above 960 KiB a guard page also stops it at once |
 | Write after free | When the slot is used again, if it hit the first 64 bytes |
 | Read after free | Only in sampled allocations, about one in 8192, or above 960 KiB. Others read the fill `0xDF`, so a pointer from there faults |
-| Leaks | `stats()` counts what is live |
+| Leaks | `stats()` counts what is live. With `track_leaks`, `reportLeaks()` prints where it was allocated |
 
 It does **not** make Zig memory safe. A stale pointer whose slot was handed
 out again looks like a valid one to any allocator, and so does a read out of
@@ -45,11 +45,27 @@ windows.get(h); // null, for good
 ## Options
 
 `Ward(.{ ... })` takes `canary`, `poison`, `verify_poison`, `guard_pages`,
-`sample_every`, `reuse_window`, `retain_slabs` and `on_problem`; see
+`sample_every`, `reuse_window`, `retain_slabs`, `track_leaks` and `on_problem`; see
 `Config` in `src/config.zig`. A problem panics unless `on_problem` is set. A
 crash handler can ask `sampleAt(address)` who allocated and freed the memory.
 
 Each distinct configuration is one allocator with global state.
+
+### Finding leaks
+
+```zig
+const Heap = zigward.Ward(.{ .track_leaks = true });
+// ... run the program on Heap.allocator, let it clean up, then:
+if (Heap.reportLeaks() != 0) std.process.exit(1);
+```
+
+It prints each place whose allocations are still live, with its stack, count
+and bytes; `leaks(gpa)` returns the same as a list. It works in every build
+mode, but the stacks are only names and lines if the program isn't stripped.
+
+Keep it to tests and leak hunts: every allocation unwinds the stack and takes
+a lock shared by all threads. Off, which is the default, none of it is
+compiled in.
 
 ## Speed
 

@@ -67,7 +67,7 @@ pub fn build(b: *std.Build) void {
             .layers = &.{
                 .{ .name = "api", .paths = &.{"src/root.zig"} },
                 .{ .name = "allocator", .paths = &.{"src/ward.zig"} },
-                .{ .name = "owners", .paths = &.{ "src/heaps.zig", "src/huge.zig" } },
+                .{ .name = "owners", .paths = &.{ "src/heaps.zig", "src/huge.zig", "src/leaks.zig" } },
                 .{ .name = "segments", .paths = &.{"src/segments.zig"} },
                 .{ .name = "parts", .paths = &.{ "src/slab.zig", "src/checks.zig", "src/sample.zig", "src/pool.zig" } },
                 .{ .name = "base", .paths = &.{ "src/config.zig", "src/os.zig", "src/classes.zig" } },

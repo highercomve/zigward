@@ -65,3 +65,12 @@ No handle reaches an object other than the one it was made for.
 - Enforced by: test `ward::stale-handles-find-nothing: a handle outlives its object`, test `ward::stale-handles-find-nothing: a slot out of generations is retired`
 - Subject: `src/pool.zig:Pool.get`, `src/pool.zig:Pool.remove`
 - Status: agreed 2026-12-24
+
+## leaks-are-listed
+
+With `track_leaks`, `leaks` lists every live allocation once, with its current length, and nothing that was freed.
+
+- Source: README.md
+- Enforced by: test `ward::leaks-are-listed: what is live, by the place that allocated it`, test `ward::leaks-are-listed: resized, moved and wrongly freed allocations`, test `ward::leaks-are-listed: threads that free each other's memory`
+- Subject: `src/leaks.zig:Leaks.free`, `src/leaks.zig:Leaks.resize`, `src/leaks.zig:Leaks.remap`
+- Status: agreed 2026-12-25

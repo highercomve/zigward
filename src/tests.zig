@@ -403,6 +403,93 @@ test "no-shared-memory: resizing in place uses the whole slot and no more" {
     try expectClean();
 }
 
+const T = ward.Ward(.{ .on_problem = record, .sample_every = 0, .track_leaks = true });
+
+/// One place for all of `into`, however the caller is optimised.
+noinline fn fill(b: std.mem.Allocator, into: [][]u8, n: usize) !void {
+    var i: usize = 0;
+    while (i < into.len) : (i += 1) {
+        into[i] = try b.alloc(u8, n);
+        std.mem.doNotOptimizeAway(&i);
+    }
+}
+
+fn expectLeaks(count: usize, bytes: usize) !void {
+    const list = try T.leaks(testing.allocator);
+    defer testing.allocator.free(list);
+    var c: usize = 0;
+    var n: usize = 0;
+    for (list) |leak| {
+        try testing.expect(leak.addresses().len > 0);
+        c += leak.count;
+        n += leak.bytes;
+    }
+    try testing.expectEqual(count, c);
+    try testing.expectEqual(bytes, n);
+}
+
+test "leaks-are-listed: what is live, by the place that allocated it" {
+    const b = T.allocator;
+    var kept: [3][]u8 = undefined;
+    try fill(b, &kept, 100);
+    const big = try b.alloc(u8, 2_000_000);
+    const list = try T.leaks(testing.allocator);
+    defer testing.allocator.free(list);
+    try testing.expectEqual(2, list.len);
+    try testing.expectEqual(1, list[0].count);
+    try testing.expectEqual(2_000_000, list[0].bytes);
+    try testing.expectEqual(3, list[1].count);
+    try testing.expectEqual(300, list[1].bytes);
+    for (kept) |m| b.free(m);
+    b.free(big);
+    try expectLeaks(0, 0);
+}
+
+test "leaks-are-listed: resized, moved and wrongly freed allocations" {
+    const b = T.allocator;
+    for (sizes) |n| {
+        var m = b.rawAlloc(n, .@"8", 0).?[0..n];
+        a: for ([_]usize{ n + 1, n * 2, n * 5 + 3_000_000, n }) |new| {
+            const p = b.rawRemap(m, .@"8", new, 0) orelse continue :a;
+            m = p[0..new];
+            try expectLeaks(1, new);
+        }
+        if (b.rawResize(m, .@"8", m.len - 1, 0)) m.len -= 1;
+        try expectLeaks(1, m.len);
+        if (m.len > 1) {
+            b.rawFree(m[0 .. m.len - 1], .@"8", 0);
+            try testing.expectEqual(1, seen.swap(0, .monotonic));
+        }
+        try expectLeaks(1, m.len);
+        b.rawFree(m, .@"8", 0);
+        try expectLeaks(0, 0);
+    }
+    try expectClean();
+}
+
+test "leaks-are-listed: threads that free each other's memory" {
+    const Box = struct {
+        var slots: [64]std.atomic.Value(?*u64) = @splat(.init(null));
+        fn run(seed: u64) void {
+            var prng: std.Random.DefaultPrng = .init(seed);
+            for (0..5_000) |_| {
+                const mine = T.allocator.create(u64) catch return;
+                const at = prng.random().uintLessThan(usize, slots.len);
+                if (slots[at].swap(mine, .acq_rel)) |old| T.allocator.destroy(old);
+            }
+        }
+    };
+    var threads: [4]std.Thread = undefined;
+    for (&threads, 0..) |*t, i| t.* = try std.Thread.spawn(.{}, Box.run, .{i});
+    for (threads) |t| t.join();
+    var left: usize = 0;
+    for (&Box.slots) |*s| left += @intFromBool(s.load(.acquire) != null);
+    try expectLeaks(left, left * 8);
+    for (&Box.slots) |*s| if (s.swap(null, .acq_rel)) |p| T.allocator.destroy(p);
+    try expectLeaks(0, 0);
+    try expectClean();
+}
+
 test "a sampled allocation faults on a read after free, and is explained" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     const Own = ward.Ward(.{ .on_problem = record, .sample_every = 64, .retain_slabs = 68 });

@@ -35,7 +35,8 @@
 //! This one holds the calls of `std.mem.Allocator` and what a pointer must
 //! pass to be freed. `slab.zig` has the data and the passes, `segments.zig`
 //! the slabs' memory, `heaps.zig` threads and remote frees, `huge.zig` single
-//! mappings, `sample.zig` samples, `checks.zig` canary, fill and reports.
+//! mappings, `sample.zig` samples, `checks.zig` canary, fill and reports,
+//! `leaks.zig` where live allocations come from.
 
 const std = @import("std");
 const classes = @import("classes.zig");
@@ -47,6 +48,7 @@ const Segments = @import("segments.zig").Segments;
 const spinLock = @import("segments.zig").spinLock;
 const Heaps = @import("heaps.zig").Heaps;
 const Huge = @import("huge.zig").Huge;
+const Leaks = @import("leaks.zig").Leaks;
 const Alignment = std.mem.Alignment;
 const Heap = slab.Heap;
 const Segment = slab.Segment;
@@ -59,6 +61,7 @@ pub const Config = public.Config;
 pub const Problem = public.Problem;
 pub const Report = public.Report;
 pub const Stats = public.Stats;
+pub const Leak = public.Leak;
 
 comptime {
     if (@bitSizeOf(usize) != 64) @compileError("zigward needs a 64-bit target; use std.heap.smp_allocator or c_allocator here");
@@ -70,7 +73,8 @@ comptime {
 pub fn Ward(comptime config: Config) type {
     return struct {
         pub const allocator: std.mem.Allocator = .{ .ptr = undefined, .vtable = &vtable };
-        pub const vtable: std.mem.Allocator.VTable = .{
+        pub const vtable: std.mem.Allocator.VTable = if (config.track_leaks) tracker.vtable else plain;
+        const plain: std.mem.Allocator.VTable = .{
             .alloc = alloc,
             .resize = resize,
             .remap = remap,
@@ -81,6 +85,7 @@ pub fn Ward(comptime config: Config) type {
         const segments = Segments(config);
         const heaps = Heaps(config);
         const huge = Huge(config);
+        const tracker = if (config.track_leaks) Leaks(config, plain) else @compileError("set Config.track_leaks to list leaks");
 
         var samples: sample.Pool = .{};
         var sample_lock: std.atomic.Mutex = .unlocked;
@@ -276,6 +281,10 @@ pub fn Ward(comptime config: Config) type {
         }
 
         // ---- inspection --------------------------------------------------
+
+        /// Both need `Config.track_leaks`; see `leaks.zig`.
+        pub const leaks = tracker.leaks;
+        pub const reportLeaks = tracker.reportLeaks;
 
         /// Counts what is allocated. Only exact while no other thread uses
         /// the allocator.

@@ -1,6 +1,8 @@
 //! What a user of the allocator sees besides the allocator itself: its options
 //! and what it reports.
 
+const std = @import("std");
+
 pub const Problem = enum {
     double_free,
     invalid_pointer,
@@ -51,6 +53,10 @@ pub const Config = struct {
     /// Free slabs to keep before giving their pages back to the system, or a
     /// quarter of what medium allocations use if that is more.
     retain_slabs: usize = 16,
+    /// Remember where every live allocation was made, for `leaks` and
+    /// `reportLeaks`. For tests: every allocation then unwinds the stack and
+    /// takes a lock. Off, it costs nothing.
+    track_leaks: bool = false,
     /// Called on a detected problem. If it returns, the allocator leaves the
     /// memory alone (it leaks) and carries on. It must not use this allocator.
     /// Null panics.
@@ -66,4 +72,18 @@ pub const Stats = struct {
     /// Live allocations with their own mapping, and their bytes.
     huge: usize,
     huge_bytes: usize,
+};
+
+/// Allocations made from one place and still live (`Config.track_leaks`).
+pub const Leak = struct {
+    count: usize,
+    bytes: usize,
+    /// The calls that led there, innermost first; zeros past the last.
+    stack: Stack,
+
+    pub const Stack = [16]usize;
+
+    pub fn addresses(leak: *const Leak) []const usize {
+        return std.mem.sliceTo(&leak.stack, 0);
+    }
 };
