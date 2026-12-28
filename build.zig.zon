@@ -1,6 +1,6 @@
 .{
     .name = .zigward,
-    .version = "0.1.5",
+    .version = "0.2.0",
     .fingerprint = 0x39b622d32d0a6020,
     .minimum_zig_version = "0.16.0",
     .dependencies = .{
@@ -10,8 +10,8 @@
             .lazy = true,
         },
         .zigatlas = .{
-            .url = "git+https://github.com/highercomve/zigatlas?ref=v0.1.0#cdc7a116886946fb399bb3937497eb7519d5927f",
-            .hash = "zigatlas-0.1.0-zbV5qzaiAgCJtloEGjUzhQbkQPCetuwYa1Cc-MvrgGlH",
+            .url = "git+https://github.com/highercomve/zigatlas?ref=v0.2.0#0760ca2051f0ffb5f72b80e9f9eb31fee2aa7976",
+            .hash = "zigatlas-0.2.0-zbV5q4jBAwDLacL9KRwXUZLt5hYwVGe1SnSyC03aFpxk",
             .lazy = true,
         },
     },
