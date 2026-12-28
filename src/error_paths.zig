@@ -8,12 +8,14 @@ const FailingAllocator = std.testing.FailingAllocator;
 /// An allocator of its own: `noteProblem` sets the configuration apart.
 const Heap = ward.Ward(.{ .track_leaks = true, .sample_every = 0, .on_problem = noteProblem });
 
-/// Never the allocator being watched.
-const own = std.heap.page_allocator;
-
 var problems: std.atomic.Value(usize) = .init(0);
-/// For zigward's own tests, which leak on purpose.
-pub var quiet: bool = false;
+/// Set by zigward's own tests, which leak on purpose: nothing is printed.
+pub var watch: ?*Watch = null;
+pub const Watch = struct {
+    gpa: std.mem.Allocator,
+    /// Runs that something was said about.
+    runs: usize = 0,
+};
 
 /// Calls `function(allocator, args...)`, which returns `!void`: first with all
 /// the memory it wants, then once for each allocation that made, with that
@@ -42,6 +44,8 @@ pub fn checkErrorPaths(comptime function: anytype, args: anytype) !void {
 
 /// One run, in which allocation number `fail_index` fails.
 fn attempt(comptime function: anytype, args: anytype, fail_index: usize, leaked: *bool) !FailingAllocator {
+    // Never the allocator being watched.
+    const own = if (watch) |w| w.gpa else std.heap.page_allocator;
     const before = try Heap.leaks(own);
     defer own.free(before);
     const problems_before = problems.load(.monotonic);
@@ -75,6 +79,7 @@ fn countOf(before: []const ward.Leak, leak: *const ward.Leak) struct { count: us
 fn tellRun(failing: *const FailingAllocator, told: *bool) void {
     if (told.*) return;
     told.* = true;
+    if (watch) |w| w.runs += 1;
     if (!failing.has_induced_failure) return say("zigward: with no allocation failing:\n", .{}, &.{});
     say("zigward: when allocation {d} fails, which is made from:\n", .{failing.fail_index + 1}, std.mem.sliceTo(&failing.stack_addresses, 0));
 }
@@ -85,7 +90,7 @@ fn noteProblem(r: ward.Report) void {
 }
 
 fn say(comptime fmt: []const u8, args: anytype, stack: []const usize) void {
-    if (quiet) return;
+    if (watch != null) return;
     std.debug.print(fmt, args);
     if (stack.len > 0) std.debug.dumpStackTrace(&.{ .return_addresses = @constCast(stack), .skipped = .none });
 }

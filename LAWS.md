@@ -74,3 +74,12 @@ With `track_leaks`, `leaks` lists every live allocation once, with its current l
 - Enforced by: test `ward::leaks-are-listed: what is live, by the place that allocated it`, test `ward::leaks-are-listed: resized, moved and wrongly freed allocations`, test `ward::leaks-are-listed: threads that free each other's memory`, test `ward::leaks-are-listed: a free that was refused`, test `ward::leaks-are-listed: written past its end with what freed memory holds`, test `ward::leaks-are-listed: while a refused free is being reported`, test `ward::leaks-are-listed: nothing two threads freed at once`, test `ward::leaks-are-listed: with the length it has, and only that length frees it`, test `ward::leaks-are-listed: no allocation without a record`, test `ward::leaks-are-listed: the newer of two allocations at an address`
 - Subject: `src/leaks.zig:Leaks.free`, `src/leaks.zig:Leaks.alloc`, `src/leaks.zig:Leaks.change`, `src/leaks.zig:Leaks.settle`, `src/leaks.zig:Leaks.take`, `src/ward.zig:Ward.isGone`
 - Status: agreed 2026-12-25
+
+## error-paths-are-checked
+
+With any one of a function's allocations failing, `checkErrorPaths` finds what the function leaks and what it frees wrongly, and it fails no function that does neither.
+
+- Source: README.md
+- Enforced by: test `ward::error-paths-are-checked: what they leak or free twice is found, and nothing else`
+- Subject: `src/error_paths.zig:checkErrorPaths`, `src/error_paths.zig:attempt`, `src/error_paths.zig:countOf`
+- Status: agreed 2026-12-28
