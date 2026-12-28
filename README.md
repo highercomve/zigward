@@ -52,6 +52,26 @@ crash handler can ask `sampleAt(address)` who allocated and freed the memory.
 
 Each distinct configuration is one allocator with global state.
 
+### Testing error paths
+
+A leak on an error path shows only when that error happens. This makes it
+happen, for every allocation in turn:
+
+```zig
+fn readConfig(gpa: std.mem.Allocator, text: []const u8) !void {
+    var config = try Config.parse(gpa, text);
+    defer config.deinit(gpa);
+}
+
+test "parsing a config frees everything, whatever fails" {
+    try zigward.checkErrorPaths(readConfig, .{"a = 1"});
+}
+```
+
+It prints which allocation failed, where the leaked memory was allocated and
+any wrong free, such as an `errdefer` for memory a list already owns. Only
+failing allocations are tried: paths behind an I/O error need their own tests.
+
 ### Finding leaks
 
 ```zig

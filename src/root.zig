@@ -8,3 +8,4 @@ pub const Stats = ward.Stats;
 pub const Leak = ward.Leak;
 pub const Sample = @import("sample.zig").Sample;
 pub const Pool = @import("pool.zig").Pool;
+pub const checkErrorPaths = @import("error_paths.zig").checkErrorPaths;
