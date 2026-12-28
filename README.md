@@ -84,7 +84,9 @@ Some mistakes show without running anything. In your `build.zig`:
 if a later line returns an error, and on returning memory that a `defer` frees
 or that is on the stack. [zigatlas](https://github.com/highercomve/zigatlas)
 does the work and reports its other warnings too; its README says what it
-can't see. The report is in `zig-out/ward-check`.
+can't see. The report is in `zig-out/ward-check`. Memory from an arena is fine
+to leave behind: if one enters where no caller is visible, such as a handler
+that a framework calls, name it with `.arenas = &.{"src/handlers.zig:gpa"}`.
 
 ### Finding leaks
 
