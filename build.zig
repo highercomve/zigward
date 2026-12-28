@@ -65,7 +65,7 @@ pub fn build(b: *std.Build) void {
             // every finding inside them, so those stay listed.
             // Top to bottom: a file may import its own layer and those below.
             .layers = &.{
-                .{ .name = "api", .paths = &.{"src/root.zig"} },
+                .{ .name = "api", .paths = &.{ "src/root.zig", "src/error_paths.zig" } },
                 .{ .name = "allocator", .paths = &.{"src/ward.zig"} },
                 .{ .name = "owners", .paths = &.{ "src/heaps.zig", "src/huge.zig", "src/leaks.zig" } },
                 .{ .name = "segments", .paths = &.{"src/segments.zig"} },

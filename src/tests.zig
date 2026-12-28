@@ -1001,3 +1001,60 @@ test {
     _ = @import("classes.zig");
     _ = @import("pool.zig");
 }
+
+const paths = @import("error_paths.zig");
+
+test "error paths: what they leak or free twice is found, and nothing else" {
+    paths.quiet = true;
+    defer paths.quiet = false;
+    const Case = struct {
+        fn clean(b: std.mem.Allocator, n: usize) !void {
+            const x = try b.alloc(u8, n);
+            defer b.free(x);
+            const y = try b.alloc(u8, 2 * n);
+            defer b.free(y);
+        }
+        fn noErrdefer(b: std.mem.Allocator, n: usize) !void {
+            const x = try b.alloc(u8, n);
+            const y = try b.alloc(u8, n);
+            b.free(y);
+            b.free(x);
+        }
+        fn alwaysLeaks(b: std.mem.Allocator) !void {
+            _ = try b.create(u64);
+        }
+        /// The list owns `x` once it is in there, and the `errdefer` stays.
+        fn freedTwice(b: std.mem.Allocator) !void {
+            var list: std.ArrayList([]u8) = .empty;
+            defer {
+                for (list.items) |x| b.free(x);
+                list.deinit(b);
+            }
+            const x = try b.alloc(u8, 40);
+            errdefer b.free(x);
+            try list.append(b, x);
+            const y = try b.alloc(u8, 40);
+            b.free(y);
+        }
+        fn getsBy(b: std.mem.Allocator) !void {
+            const x = b.alloc(u8, 40) catch return;
+            b.free(x);
+        }
+        fn otherError(b: std.mem.Allocator) !void {
+            const x = b.alloc(u8, 40) catch return error.WriteFailed;
+            b.free(x);
+        }
+        fn broken(_: std.mem.Allocator) !void {
+            return error.Broken;
+        }
+    };
+    try paths.checkErrorPaths(Case.clean, .{100});
+    try testing.expectError(error.MemoryLeaked, paths.checkErrorPaths(Case.noErrdefer, .{100}));
+    try testing.expectError(error.MemoryLeaked, paths.checkErrorPaths(Case.alwaysLeaks, .{}));
+    // What leaked before is not held against the next one.
+    try paths.checkErrorPaths(Case.clean, .{100});
+    try testing.expectError(error.MemoryMisused, paths.checkErrorPaths(Case.freedTwice, .{}));
+    try paths.checkErrorPaths(Case.getsBy, .{});
+    try paths.checkErrorPaths(Case.otherError, .{});
+    try testing.expectError(error.Broken, paths.checkErrorPaths(Case.broken, .{}));
+}
