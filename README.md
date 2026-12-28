@@ -72,6 +72,20 @@ It prints which allocation failed, where the leaked memory was allocated and
 any wrong free, such as an `errdefer` for memory a list already owns. Only
 failing allocations are tried: paths behind an I/O error need their own tests.
 
+### Reading the source for mistakes
+
+Some mistakes show without running anything. In your `build.zig`:
+
+```zig
+@import("zigward").addCheckStep(b, .{});
+```
+
+`zig build ward-check -- --check warn` then fails on an allocation that leaks
+if a later line returns an error, and on returning memory that a `defer` frees
+or that is on the stack. [zigatlas](https://github.com/highercomve/zigatlas)
+does the work and reports its other warnings too; its README says what it
+can't see. The report is in `zig-out/ward-check`.
+
 ### Finding leaks
 
 ```zig

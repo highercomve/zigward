@@ -75,3 +75,29 @@ pub fn build(b: *std.Build) void {
         });
     };
 }
+
+pub const CheckOptions = struct {
+    step_name: []const u8 = "ward-check",
+    /// Directories or files to look at, relative to your build.zig.
+    roots: []const []const u8 = &.{"src"},
+    exclude: []const []const u8 = &.{},
+    /// Names of allocators that are arenas, if they don't say so themselves.
+    arenas: []const []const u8 = &.{},
+};
+
+/// For your build.zig: a step that reads the source for memory mistakes, with
+/// zigatlas. `zig build ward-check -- --check warn` fails if it finds any.
+/// zigatlas is only fetched by projects that call this.
+pub fn addCheckStep(b: *std.Build, options: CheckOptions) void {
+    const self = b.dependencyFromBuildZig(@This(), .{}).builder;
+    const atlas = self.lazyImport(@This(), "zigatlas") orelse return;
+    const dep = self.lazyDependency("zigatlas", .{ .optimize = .ReleaseSafe }) orelse return;
+    _ = atlas.addAtlasStepFrom(b, dep, .{
+        .step_name = options.step_name,
+        .step_description = "Look for memory mistakes in the source",
+        .roots = options.roots,
+        .exclude = options.exclude,
+        .arenas = options.arenas,
+        .output = "ward-check",
+    });
+}
