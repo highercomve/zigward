@@ -12,14 +12,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025, macos-15]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025, macos]
+    # macOS runs on our own Mac, as GitHub often has none free. Never code from
+    # a fork: that would run on our machine, so it goes to GitHub's.
+    runs-on: ${{ matrix.os != 'macos' && matrix.os || (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && 'm1-pantacor' || 'macos-15' }}
+    # Our Mac runs one job at a time for all projects: the wait counts too.
+    timeout-minutes: ${{ matrix.os == 'macos' && 150 || 20 }}
     steps:
       - uses: actions/checkout@v4
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.16.0
+          use-cache: ${{ runner.environment != 'self-hosted' }}
+      # On our Mac the Zig cache stays on its disk between runs.
+      - name: Zig cache (persistent on the self-hosted Mac)
+        if: runner.environment == 'self-hosted'
+        run: |
+          d="$HOME/.cache/zig-ci"; mkdir -p "$d"
+          echo "ZIG_GLOBAL_CACHE_DIR=$d" >> "$GITHUB_ENV"
+          echo "ZIG_LOCAL_CACHE_DIR=$d" >> "$GITHUB_ENV"
       - run: zig build test --summary all
 
   # Formatting, layers, and whether the tests notice broken code.
