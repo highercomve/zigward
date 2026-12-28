@@ -5,8 +5,8 @@
     .minimum_zig_version = "0.16.0",
     .dependencies = .{
         .ziglaws = .{
-            .url = "git+https://github.com/highercomve/ziglaws?ref=v0.1.0#14f2c057add06611341f25431d5fb60bb7d0ad06",
-            .hash = "ziglaws-0.1.0-FJQm4CFeAQBL7-OUqhmWAnPi08yXl7XQcHx-1CGaSDyi",
+            .url = "git+https://github.com/highercomve/ziglaws?ref=v0.1.1#6d8ca8ed0295019064a088f127062666e1ebf269",
+            .hash = "ziglaws-0.1.1-FJQm4K2JAQAlo0ftXjGS27GNh0XsL0RQu8KPwmT7gcsl",
             .lazy = true,
         },
         .zigatlas = .{
