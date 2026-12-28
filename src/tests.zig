@@ -1004,9 +1004,11 @@ test {
 
 const paths = @import("error_paths.zig");
 
-test "error paths: what they leak or free twice is found, and nothing else" {
-    paths.quiet = true;
-    defer paths.quiet = false;
+test "error-paths-are-checked: what they leak or free twice is found, and nothing else" {
+    // What the check itself leaks, testing.allocator reports.
+    var watch: paths.Watch = .{ .gpa = testing.allocator };
+    paths.watch = &watch;
+    defer paths.watch = null;
     const Case = struct {
         fn clean(b: std.mem.Allocator, n: usize) !void {
             const x = try b.alloc(u8, n);
@@ -1050,10 +1052,14 @@ test "error paths: what they leak or free twice is found, and nothing else" {
     };
     try paths.checkErrorPaths(Case.clean, .{100});
     try testing.expectError(error.MemoryLeaked, paths.checkErrorPaths(Case.noErrdefer, .{100}));
-    try testing.expectError(error.MemoryLeaked, paths.checkErrorPaths(Case.alwaysLeaks, .{}));
+    // Twice from one place and once from the other: they mustn't be mixed up.
+    for (0..2) |_| try testing.expectError(error.MemoryLeaked, paths.checkErrorPaths(Case.alwaysLeaks, .{}));
+    try testing.expectEqual(3, watch.runs);
     // What leaked before is not held against the next one.
     try paths.checkErrorPaths(Case.clean, .{100});
+    try testing.expectEqual(3, watch.runs);
     try testing.expectError(error.MemoryMisused, paths.checkErrorPaths(Case.freedTwice, .{}));
+    try testing.expectEqual(4, watch.runs);
     try paths.checkErrorPaths(Case.getsBy, .{});
     try paths.checkErrorPaths(Case.otherError, .{});
     try testing.expectError(error.Broken, paths.checkErrorPaths(Case.broken, .{}));
