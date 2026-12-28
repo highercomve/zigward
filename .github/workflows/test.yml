@@ -44,4 +44,6 @@ jobs:
           version: 0.16.0
       - run: zig fmt --check build.zig src bench
       - run: zig build atlas -- --check
-      - run: zig build laws
+      # Some of the code it breaks on purpose allocates without end. Without a
+      # limit per process (in KB) that takes the whole machine down.
+      - run: ulimit -d 3000000 && zig build laws
