@@ -81,7 +81,8 @@ pub const CheckOptions = struct {
     /// Directories or files to look at, relative to your build.zig.
     roots: []const []const u8 = &.{"src"},
     exclude: []const []const u8 = &.{},
-    /// Names of allocators that are arenas, if they don't say so themselves.
+    /// Names of allocators that are arenas, if neither they nor every caller say
+    /// so. `src/handlers.zig:gpa` names one in that file or directory only.
     arenas: []const []const u8 = &.{},
 };
 
